@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 
 export type DialogName =
-  | 'welcome' | 'new-project' | 'project-settings' | 'export' | 'queue' | 'performance' | 'ai-providers'
+  | 'welcome' | 'new-project' | 'save' | 'project-settings' | 'export' | 'queue' | 'performance' | 'ai-providers'
   | 'mcp' | 'shortcuts' | 'templates' | 'preferences' | 'about'
 export type Profile = 'low' | 'balanced' | 'high' | 'custom'
 export type LibraryTab =

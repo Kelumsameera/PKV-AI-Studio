@@ -21,9 +21,10 @@ export function App() {
   const dialog = useUi((s) => s.dialog)
 
   useEffect(() => {
-    const { checkCore } = useEditor.getState()
+    const { checkCore, syncCore } = useEditor.getState()
     void checkCore()
     const timer = setInterval(() => void checkCore(), 15_000)
+    const sync = setInterval(() => void (document.hidden || syncCore()), 3000)
     // A file dropped outside a drop target must not replace the application.
     const block = (e: DragEvent) => e.preventDefault()
     window.addEventListener('keydown', onKeyDown)
@@ -31,6 +32,7 @@ export function App() {
     window.addEventListener('drop', block)
     return () => {
       clearInterval(timer)
+      clearInterval(sync)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('dragover', block)
       window.removeEventListener('drop', block)

@@ -33,6 +33,10 @@ Regenerate the demo footage and sound with `python scripts/make-demo-assets.py` 
 pkv-video project create demo.json --name "Demo"
 pkv-video script operations
 pkv-video script execute demo.json edits.json
+pkv-video track add demo.json --id titles --kind text
+pkv-video text add demo.json --track-id titles --content "ආයුබෝවන්" --animation rise
+pkv-video effect list
+pkv-video keyframe properties
 pkv-video hardware detect
 ```
 

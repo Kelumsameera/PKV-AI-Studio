@@ -1,5 +1,5 @@
 // Client for the Go core's loopback API.
-import type { Clip, Operation, Project, Rational, Settings, Track } from '@/model/types'
+import type { Clip, Operation, Project, Props, Rational, Settings, Track } from '@/model/types'
 
 export interface CoreProject {
   schemaVersion: number
@@ -10,7 +10,7 @@ export interface CoreProject {
     id: string; kind: 'video' | 'audio' | 'image' | 'offline'; path?: string; durationUs?: number
     width?: number; height?: number; fps?: Rational; hasAudio?: boolean
   }[]
-  timeline: { tracks: (Omit<Track, 'name'> & { name?: string })[] }
+  timeline: { tracks: (Omit<Track, 'name' | 'clips'> & { name?: string; clips: (Clip & { mask?: Props['mask'] })[] })[] }
 }
 
 export interface Hardware {
@@ -59,6 +59,26 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T
 }
 
+/** The core stores the mask shape beside the numeric properties and exact integer times. */
+function look({ props, ...clip }: Record<string, any>) {
+  if (!props) return clip
+  const { mask, ...numbers } = props
+  return { ...clip, props: numbers, ...(mask !== undefined && { mask }) }
+}
+
+function toCore({ op, params }: Operation): Operation {
+  let p: Record<string, any> = params
+  if (op === 'clip.insert') p = { ...p, clip: look(p.clip) }
+  if (op === 'clip.update') {
+    p = look(p)
+    // JSON cannot carry undefined, which clears a field in this interface.
+    if ('transition' in p && !p.transition) p.transition = { type: 'none', durationUs: 0 }
+    if ('effects' in p && !p.effects) p.effects = []
+    if ('keys' in p && !p.keys) p.keys = {}
+  }
+  return { op, params: JSON.parse(JSON.stringify(p, (k, v) => (typeof v === 'number' && k.endsWith('Us') ? Math.round(v) : v))) }
+}
+
 const at = (file: string) => `/projects/${encodeURIComponent(file)}`
 
 export const api = {
@@ -69,16 +89,15 @@ export const api = {
   create: (file: string, name: string, settings: Settings) => call<CoreProject>('POST', '/projects', { file, name, settings }),
   load: (file: string) => call<CoreProject>('GET', at(file)),
   edit: (file: string, operations: Operation[], baseRevision?: number, dryRun = false) =>
-    call<Outcome>('POST', `${at(file)}/edit`, { operations, baseRevision, dryRun }),
+    call<Outcome>('POST', `${at(file)}/edit`, { operations: operations.map(toCore), baseRevision, dryRun }),
   undo: (file: string) => call<CoreProject>('POST', `${at(file)}/undo`),
   redo: (file: string) => call<CoreProject>('POST', `${at(file)}/redo`),
   upload: (f: File) => call<{ path: string }>('PUT', `/uploads/${encodeURIComponent(f.name)}`, f),
   mediaUrl: (file: string, asset: string) => `/api${at(file)}/media/${encodeURIComponent(asset)}`,
 }
 
-/** Converts a core project, keeping preview-only clip fields from the last state. */
-export function fromCore(file: string, core: CoreProject, previous?: Project): Project {
-  const extras = new Map<string, Clip>(previous?.tracks.flatMap((t) => t.clips.map((c) => [c.id, c] as const)))
+/** Converts a core project to the editor's shape. */
+export function fromCore(file: string, core: CoreProject): Project {
   const assets = core.assets.map((a) => ({
     id: a.id, kind: a.kind, name: a.path?.split('/').pop() ?? a.id, durationUs: a.durationUs ?? 0,
     width: a.width, height: a.height, hasAudio: a.hasAudio, url: a.kind === 'offline' ? undefined : api.mediaUrl(file, a.id),
@@ -88,10 +107,11 @@ export function fromCore(file: string, core: CoreProject, previous?: Project): P
     tracks: core.timeline.tracks.map((t) => ({
       ...t,
       name: t.name ?? '',
-      clips: t.clips.map((c) => {
-        const { props, keys, effects, transition } = extras.get(c.id) ?? ({} as Partial<Clip>)
-        return { ...c, name: assets.find((a) => a.id === c.assetId)?.name, props, keys, effects, transition }
-      }),
+      clips: t.clips.map(({ mask, ...c }) => ({
+        ...c,
+        name: c.name ?? assets.find((a) => a.id === c.assetId)?.name,
+        props: mask ? { ...c.props, mask } : c.props,
+      })),
     })),
   }
 }

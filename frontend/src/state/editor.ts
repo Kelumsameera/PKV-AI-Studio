@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { api, ApiError, fromCore, type Hardware } from '@/backend/api'
 import { demoProject } from '@/dev/demo'
-import { applyOps, CORE_OPS, newId } from '@/model/ops'
+import { applyOps, newId } from '@/model/ops'
 import { projectEnd } from '@/model/time'
 import type { Asset, Operation, Project } from '@/model/types'
 import { transport } from './transport'
@@ -37,10 +37,14 @@ interface Editor {
   redo: () => Promise<void>
   open: (project: Project, source: Source) => void
   openCore: (file: string) => Promise<void>
+  /** Copies the open demo project, with its media, into a project file. */
+  saveToCore: (file: string, name: string) => Promise<void>
   importFiles: (files: Iterable<File>) => Promise<void>
   notify: (text: string, error?: boolean) => void
   addLog: (text: string, level?: LogEntry['level']) => void
   checkCore: () => Promise<void>
+  /** Picks up edits made by the command line or an AI client. */
+  syncCore: () => Promise<void>
 }
 
 const STORAGE = 'pkv.demo-project.v1'
@@ -48,6 +52,9 @@ let counter = 0
 let lastMerge = { key: '', at: 0 }
 // Core edits are sent one at a time, so each uses the revision the last produced.
 let queue: Promise<unknown> = Promise.resolve()
+// A slider drag on a core project shows at once and is saved as one edit when it pauses.
+let pending: { key: string; ops: Operation[]; label: string; timer: number } | undefined
+const MERGE_MS = 350
 
 function restore(): Project {
   try {
@@ -73,15 +80,54 @@ export const useEditor = create<Editor>((set, get) => {
     queue = next.catch(() => undefined)
     return next
   }
-  const reload = async (file: string) => set({ project: fromCore(file, await api.load(file), get().project) })
-  const coreStep = (file: string, step: 'undo' | 'redo') =>
+  /** Shows edits that are not saved yet, without advancing the saved revision. */
+  const preview = (project: Project, ops: Operation[]) => ({ ...applyOps(project, ops), revision: project.revision })
+  const reload = async (file: string) => {
+    const project = fromCore(file, await api.load(file))
+    const { source } = get()
+    if (source.kind !== 'core' || source.file !== file) return
+    set({ project: pending ? preview(project, pending.ops) : project })
+  }
+  const send = (file: string, ops: Operation[]) =>
     serial(async () => {
+      set({ saving: true })
+      // The editor may have moved to another project while this edit waited.
+      const { source, project } = get()
+      await api.edit(file, ops, source.kind === 'core' && source.file === file ? project.revision : undefined)
+      await reload(file)
+    })
+  const failed = async (e: unknown, file: string, label: string) => {
+    const { notify, addLog } = get()
+    await reload(file).catch(() => undefined)
+    if (e instanceof ApiError && e.code === 'revision_mismatch') notify('The project changed elsewhere, so it was reloaded. Please repeat the edit.', true)
+    else notify(errorText(e), true)
+    addLog(`${label} failed: ${errorText(e)}`, 'error')
+  }
+  const flush = async () => {
+    const { source, addLog } = get()
+    if (!pending || source.kind !== 'core') return
+    const { ops, label, timer } = pending
+    clearTimeout(timer)
+    pending = undefined
+    try {
+      await send(source.file, ops)
+      addLog(`${label} (${[...new Set(ops.map((o) => o.op))].join(', ')})`)
+    } catch (e) {
+      await failed(e, source.file, label)
+    } finally {
+      set({ saving: !!pending })
+    }
+  }
+  const coreStep = async (file: string, step: 'undo' | 'redo') => {
+    await flush()
+    await serial(async () => {
       try {
-        set({ project: fromCore(file, await api[step](file), get().project) })
+        set({ project: fromCore(file, await api[step](file)) })
       } catch (e) {
         get().notify(errorText(e), true)
       }
     })
+  }
 
   return {
     project: restore(),
@@ -98,31 +144,29 @@ export const useEditor = create<Editor>((set, get) => {
     run: async (ops, label, merge) => {
       const { source, notify, addLog } = get()
       try {
-        if (source.kind === 'demo') {
-          commit(applyOps(get().project, ops), label, merge)
+        if (source.kind === 'demo') commit(applyOps(get().project, ops), label, merge)
+        else if (merge) {
+          if (pending && pending.key !== merge) await flush()
+          set({ project: preview(get().project, ops), saving: true })
+          clearTimeout(pending?.timer)
+          pending = { key: merge, ops, label, timer: window.setTimeout(() => void flush(), MERGE_MS) }
         } else {
-          const unsupported = ops.find((o) => !CORE_OPS.has(o.op))
-          // Applying it only on screen would look saved and then be lost on reload.
-          if (unsupported) throw new Error('Saved projects cannot store titles, looks, effects, transitions or keyframes yet. These work in demo projects.')
-          await serial(async () => {
-            set({ saving: true })
-            await api.edit(source.file, ops, get().project.revision)
-            await reload(source.file)
-          })
+          await flush()
+          await send(source.file, ops)
         }
         if (!merge) addLog(`${label} (${[...new Set(ops.map((o) => o.op))].join(', ')})`)
         const ids = new Set(get().project.tracks.flatMap((t) => t.clips.map((c) => c.id)))
         if (get().selection.some((id) => !ids.has(id))) set((s) => ({ selection: s.selection.filter((id) => ids.has(id)) }))
         return true
       } catch (e) {
-        if (e instanceof ApiError && e.code === 'revision_mismatch' && source.kind === 'core') {
-          await reload(source.file).catch(() => undefined)
-          notify('The project changed elsewhere, so it was reloaded. Please repeat the edit.', true)
-        } else notify(errorText(e), true)
-        addLog(`${label} failed: ${errorText(e)}`, 'error')
+        if (source.kind === 'core') await failed(e, source.file, label)
+        else {
+          notify(errorText(e), true)
+          addLog(`${label} failed: ${errorText(e)}`, 'error')
+        }
         return false
       } finally {
-        if (get().saving) set({ saving: false })
+        if (get().saving && !pending) set({ saving: false })
       }
     },
 
@@ -141,6 +185,7 @@ export const useEditor = create<Editor>((set, get) => {
     },
 
     open: (project, source) => {
+      void flush()
       transport.pause()
       transport.seek(0)
       // Both demo projects share one browser slot, so replacing one stays undoable.
@@ -149,7 +194,28 @@ export const useEditor = create<Editor>((set, get) => {
         past: s.source.kind === 'demo' && source.kind === 'demo' ? [...s.past.slice(-99), { project: s.project, label: 'Open project' }] : [],
       }))
     },
-    openCore: async (file) => get().open(fromCore(file, await api.load(file)), { kind: 'core', file }),
+    openCore: async (file) => {
+      await flush()
+      get().open(fromCore(file, await api.load(file)), { kind: 'core', file })
+    },
+    saveToCore: async (file, name) => {
+      const { project } = get()
+      await api.create(file, name, project.settings)
+      const ops: Operation[] = []
+      for (const a of project.assets) {
+        if (!a.url) throw new Error(`${a.name} is offline. Import it again or remove it first.`)
+        const media = await (await fetch(a.url)).blob()
+        const { path } = await api.upload(new File([media], a.name))
+        ops.push({ op: 'media.import', params: { id: a.id, path } })
+      }
+      for (const { clips, id, kind, name, muted, hidden, solo, locked } of project.tracks) {
+        ops.push({ op: 'track.add', params: { id, kind, name } })
+        for (const clip of clips) ops.push({ op: 'clip.insert', params: { trackId: id, clip } })
+        ops.push({ op: 'track.update', params: { trackId: id, muted, hidden, solo, locked } })
+      }
+      if (ops.length) await api.edit(file, ops, 0)
+      await get().openCore(file)
+    },
 
     importFiles: async (files) => {
       const { source, notify, addLog } = get()
@@ -176,6 +242,19 @@ export const useEditor = create<Editor>((set, get) => {
     notify: (text, error = false) => set({ toast: { id: ++counter, text, error } }),
     addLog: (text, level = 'info') =>
       set((s) => ({ log: [...s.log.slice(-299), { id: ++counter, time: new Date().toLocaleTimeString(), level, text }] })),
+
+    syncCore: async () => {
+      const { source } = get()
+      if (source.kind !== 'core' || pending || get().saving) return
+      await serial(async () => {
+        const core = await api.load(source.file)
+        const now = get()
+        if (pending || now.source !== source || core.revision === now.project.revision) return
+        set({ project: fromCore(source.file, core) })
+        now.notify('Updated with changes made outside this window')
+        now.addLog(`Loaded revision ${core.revision}, edited outside this window`)
+      }).catch(() => undefined)
+    },
 
     checkCore: async () => {
       try {

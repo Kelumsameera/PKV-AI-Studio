@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -113,14 +115,18 @@ func (a *app) command() *cobra.Command {
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "write machine-readable output")
 
 	groups := map[string]*cobra.Command{
-		"project":  group("project", "Create and inspect projects", a.projectCreate(), a.projectInspect(), a.projectValidate()),
-		"media":    group("media", "Import and inspect source media", a.mediaInspect()),
-		"timeline": group("timeline", "Inspect the timeline", a.timelineInspect()),
-		"settings": group("settings", "Change output settings"),
-		"track":    group("track", "Edit tracks"),
-		"clip":     group("clip", "Edit clips"),
-		"script":   group("script", "Run editing scripts", a.script("validate", true), a.script("execute", false), a.scriptOperations()),
-		"hardware": group("hardware", "Check hardware acceleration", a.hardwareDetect()),
+		"project":    group("project", "Create and inspect projects", a.projectCreate(), a.projectInspect(), a.projectValidate()),
+		"media":      group("media", "Import and inspect source media", a.mediaInspect()),
+		"timeline":   group("timeline", "Inspect the timeline", a.timelineInspect()),
+		"settings":   group("settings", "Change output settings"),
+		"track":      group("track", "Edit tracks"),
+		"clip":       group("clip", "Edit clips"),
+		"text":       group("text", "Add titles"),
+		"effect":     group("effect", "List and change effects", a.choices("effects", project.Effects)),
+		"transition": group("transition", "List and change transitions", a.choices("transitions", project.Transitions)),
+		"keyframe":   group("keyframe", "Animate clip properties", a.properties()),
+		"script":     group("script", "Run editing scripts", a.script("validate", true), a.script("execute", false), a.scriptOperations()),
+		"hardware":   group("hardware", "Check hardware acceleration", a.hardwareDetect()),
 	}
 	a.addOperations(groups)
 	for _, g := range groups {
@@ -200,10 +206,45 @@ func printTimeline(w io.Writer, p project.Project) {
 	for _, t := range p.Timeline.Tracks {
 		fmt.Fprintf(w, "track %s  %s  %s\n", t.ID, t.Kind, t.Name)
 		for _, c := range t.Clips {
-			fmt.Fprintf(w, "  clip %s  %s to %s  asset %s from %s  speed %s\n",
-				c.ID, seconds(c.StartUS), seconds(c.EndUS()), c.AssetID, seconds(c.SourceStartUS), c.SpeedRatio())
+			fmt.Fprintf(w, "  clip %s  %s to %s", c.ID, seconds(c.StartUS), seconds(c.EndUS()))
+			if c.AssetID != "" {
+				fmt.Fprintf(w, "  asset %s from %s  speed %s", c.AssetID, seconds(c.SourceStartUS), c.SpeedRatio())
+			}
+			if c.Text != nil {
+				fmt.Fprintf(w, "  text \"%s\"", strings.ReplaceAll(c.Text.Content, "\n", " / "))
+			}
+			if c.Transition != nil {
+				fmt.Fprintf(w, "  transition %s", c.Transition.Type)
+			}
+			if len(c.Effects) > 0 {
+				fmt.Fprintf(w, "  effects %s", strings.Join(c.Effects, ","))
+			}
+			fmt.Fprintln(w)
 		}
 	}
+}
+
+func (a *app) choices(what string, list []project.Choice) *cobra.Command {
+	return &cobra.Command{Use: "list", Short: "List the available " + what, Args: cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			return a.print(c, list, func(w io.Writer) {
+				for _, e := range list {
+					fmt.Fprintf(w, "%-11s %s\n", e.ID, e.Name)
+				}
+			})
+		}}
+}
+
+func (a *app) properties() *cobra.Command {
+	return &cobra.Command{Use: "properties", Short: "List the properties that can be set or animated", Args: cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			return a.print(c, project.Properties, func(w io.Writer) {
+				for _, name := range slices.Sorted(maps.Keys(project.Properties)) {
+					p := project.Properties[name]
+					fmt.Fprintf(w, "%-12s %g to %g, default %g %s\n", name, p.Min, p.Max, p.Default, p.Unit)
+				}
+			})
+		}}
 }
 
 func seconds(us int64) string { return fmt.Sprintf("%d.%06ds", us/1_000_000, us%1_000_000) }

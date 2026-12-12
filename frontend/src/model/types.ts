@@ -1,5 +1,5 @@
-// The editor document. Field names match the Go project schema wherever the core
-// already supports them; everything else is marked as preview-only.
+// The editor document. It matches the Go project schema, except that the mask shape
+// lives in props here; backend/api.ts converts it.
 
 export interface Rational {
   num: number
@@ -27,7 +27,6 @@ export interface Asset {
   folder?: string
 }
 
-/** Text, caption and adjustment tracks exist only in the preview for now. */
 export type TrackKind = 'video' | 'audio' | 'text' | 'caption' | 'adjustment'
 
 export interface Track {
@@ -49,7 +48,6 @@ export interface Clip {
   sourceStartUs: number
   durationUs: number
   speed?: Rational
-  // Preview-only fields, not stored by the core yet.
   props?: Partial<Props>
   keys?: Keys
   effects?: string[]
@@ -105,6 +103,8 @@ export type NumericProp = Exclude<keyof Props, 'mask'>
 export interface Keyframe {
   atUs: number
   value: number
+  /** Shape of the change to the next keyframe; eases in and out when absent. */
+  ease?: 'linear' | 'hold' | 'in' | 'out'
 }
 export type Keys = Partial<Record<NumericProp, Keyframe[]>>
 

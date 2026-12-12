@@ -173,6 +173,10 @@ func (v *flagValue) Type() string {
 		return "string"
 	case v.typ.Kind() == reflect.Bool:
 		return "bool"
+	case v.typ.Kind() == reflect.Float64:
+		return "number"
+	case v.typ.Kind() == reflect.Map, v.typ.Kind() == reflect.Slice, v.typ.Kind() == reflect.Struct:
+		return "json"
 	}
 	return "int"
 }
@@ -183,6 +187,13 @@ func (v *flagValue) Set(s string) (err error) {
 		v.value, err = project.ParseRational(s)
 	case "string":
 		v.value = s
+	case "number":
+		v.value, err = strconv.ParseFloat(s, 64)
+	case "json":
+		if !json.Valid([]byte(s)) {
+			return errors.New("not valid JSON")
+		}
+		v.value = json.RawMessage(s)
 	case "bool":
 		v.value, err = strconv.ParseBool(s)
 	default:

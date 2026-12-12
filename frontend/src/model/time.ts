@@ -47,7 +47,8 @@ export function propAt(c: Clip, prop: NumericProp, localUs: number): number {
     const [a, b] = [keys[i - 1], keys[i]]
     if (localUs < b.atUs) {
       const t = (localUs - a.atUs) / (b.atUs - a.atUs)
-      return a.value + (b.value - a.value) * t * t * (3 - 2 * t) // ease in-out
+      const eased = a.ease === 'hold' ? 0 : a.ease === 'linear' ? t : a.ease === 'in' ? t * t : a.ease === 'out' ? t * (2 - t) : t * t * (3 - 2 * t)
+      return a.value + (b.value - a.value) * eased
     }
   }
   return keys[keys.length - 1].value

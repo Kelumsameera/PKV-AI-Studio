@@ -225,12 +225,15 @@ func clipTrim(s *state, p clipTrimParams) (any, error) {
 		} else {
 			c.SourceStartUS -= c.SourceOffsetUS(oldStart - to)
 		}
-		if c.SourceStartUS < 0 {
-			if s.Asset(c.AssetID).Kind != project.KindImage {
+		if a := s.Asset(c.AssetID); a == nil {
+			c.SourceStartUS = 0
+		} else if c.SourceStartUS < 0 {
+			if a.Kind != project.KindImage {
 				return nil, fail(CodeInvalid, "clip %q has no more source media before its start", c.ID)
 			}
 			c.SourceStartUS = 0
 		}
+		c.Keys = shiftKeys(c.Keys, oldStart-to)
 		c.StartUS, c.DurationUS = to, oldEnd-to
 	default:
 		return nil, fail(CodeInvalid, "edge must be start or end")
@@ -266,7 +269,11 @@ func clipSplit(s *state, p clipSplitParams) (any, error) {
 		return nil, fail(CodeConflict, "duplicate clip ID %q", c.ID)
 	}
 	right.StartUS, right.DurationUS = at, c.EndUS()-at
-	right.SourceStartUS += c.SourceOffsetUS(at - c.StartUS)
+	if c.AssetID != "" {
+		right.SourceStartUS += c.SourceOffsetUS(at - c.StartUS)
+	}
+	right.Keys = shiftKeys(c.Keys, c.StartUS-at)
+	right.Transition = nil
 	c.DurationUS = at - c.StartUS
 	t.Clips = append(t.Clips, right)
 	return settle(t, right.ID)
@@ -289,8 +296,8 @@ func clipSpeed(s *state, p clipSpeedParams) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.Asset(c.AssetID).Kind == project.KindImage {
-		return nil, fail(CodeInvalid, "clip %q is a still image, which has no speed", c.ID)
+	if a := s.Asset(c.AssetID); a == nil || a.Kind == project.KindImage {
+		return nil, fail(CodeInvalid, "clip %q is not video or audio, so it has no speed", c.ID)
 	}
 	oldEnd := c.EndUS()
 	source := c.SourceOffsetUS(c.DurationUS)

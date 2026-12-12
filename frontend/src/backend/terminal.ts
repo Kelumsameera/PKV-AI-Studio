@@ -1,12 +1,13 @@
 // The PKV command terminal. It understands a fixed command set and turns it into
 // editing operations or API calls; there is no path from here to a system shell.
+import { EFFECTS, TRANSITIONS } from '@/model/catalog'
 import { applyOps } from '@/model/ops'
 import { findClip, toRational } from '@/model/time'
 import type { Operation } from '@/model/types'
 import { errorText, useEditor } from '@/state/editor'
 import { api } from './api'
 
-type Kind = 'string' | 'int' | 'bool' | 'ratio'
+type Kind = 'string' | 'int' | 'number' | 'bool' | 'ratio' | 'json'
 /** Parameters per operation; a trailing ! marks required ones. Mirrors internal/edit. */
 const OPERATIONS: Record<string, Record<string, Kind | `${Kind}!`>> = {
   'settings.update': { width: 'int', height: 'int', fps: 'ratio', sampleRate: 'int' },
@@ -22,12 +23,26 @@ const OPERATIONS: Record<string, Record<string, Kind | `${Kind}!`>> = {
   'clip.slip': { clipId: 'string!', sourceStartUs: 'int!' },
   'clip.speed': { clipId: 'string!', speed: 'ratio!', ripple: 'bool' },
   'clip.delete': { clipId: 'string!', ripple: 'bool' },
+  'clip.insert': { trackId: 'string!', clip: 'json!' },
+  'clip.update': { clipId: 'string!', name: 'string', props: 'json', keys: 'json', mask: 'string', effects: 'json', transition: 'json', text: 'json' },
+  'text.add': {
+    id: 'string', trackId: 'string!', content: 'string!', startUs: 'int', durationUs: 'int', size: 'number', weight: 'int',
+    color: 'string', align: 'string', background: 'bool', animation: 'string', x: 'number', y: 'number',
+  },
+  'effect.apply': { clipId: 'string!', effect: 'string!' },
+  'effect.remove': { clipId: 'string!', effect: 'string!' },
+  'transition.add': { clipId: 'string!', type: 'string!', durationUs: 'int' },
+  'transition.remove': { clipId: 'string!' },
+  'keyframe.add': { clipId: 'string!', property: 'string!', atUs: 'int!', value: 'number!', ease: 'string' },
+  'keyframe.remove': { clipId: 'string!', property: 'string!', atUs: 'int' },
 }
 const OTHER: Record<string, string> = {
   'project inspect': 'Show the open project',
   'project list': 'List projects in the core workspace',
   'project open <file>': 'Open a project from the core workspace',
   'timeline inspect': 'Show tracks and clips',
+  'effect list': 'List effects',
+  'transition list': 'List transitions',
   'hardware detect': 'Show verified hardware information',
   'script operations': 'List operations and their flags',
   undo: 'Undo the last edit',
@@ -73,7 +88,8 @@ function parse(op: string, args: string[]): { operation: Operation; dryRun: bool
     const value = inline ?? args[++i]
     if (value === undefined) throw new Error(`${flag} needs a value`)
     if (kind === 'int' && !/^-?\d+$/.test(value)) throw new Error(`${flag} must be a whole number`)
-    params[name] = kind === 'int' ? Number(value) : kind === 'ratio' ? ratio(value) : value
+    if (kind === 'number' && !Number.isFinite(Number(value))) throw new Error(`${flag} must be a number`)
+    params[name] = kind === 'int' || kind === 'number' ? Number(value) : kind === 'json' ? JSON.parse(value) : kind === 'ratio' ? ratio(value) : value
   }
   const missing = Object.keys(spec).filter((k) => spec[k].endsWith('!') && params[k] === undefined)
   if (missing.length) throw new Error(`missing ${missing.map((m) => `--${kebab(m)}`).join(', ')}`)
@@ -120,6 +136,8 @@ export async function runCommand(line: string): Promise<{ output: unknown; error
       await state.openCore(rest[0])
       return { output: { opened: rest[0] } }
     }
+    if (name === 'effect list') return { output: EFFECTS }
+    if (name === 'transition list') return { output: TRANSITIONS }
     if (name === 'hardware detect') return { output: await api.hardware() }
     if (group === 'undo' || group === 'redo') {
       await state[group]()

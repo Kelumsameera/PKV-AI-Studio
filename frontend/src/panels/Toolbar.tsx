@@ -23,6 +23,7 @@ export function Toolbar() {
       { label: 'Open recent…', onSelect: () => openDialog('welcome') },
       { label: 'Template library…', onSelect: () => openDialog('templates') },
       '-',
+      { label: 'Save as project file…', disabled: source.kind === 'core' || core !== 'online', onSelect: () => openDialog('save') },
       { label: 'Import media…', shortcut: 'Ctrl+I', onSelect: () => void pickFiles() },
       { label: 'Project settings…', onSelect: () => openDialog('project-settings') },
       '-',

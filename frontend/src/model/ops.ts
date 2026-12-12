@@ -1,16 +1,10 @@
 // Operations on the in-browser project. Core operation names and parameters match
 // internal/edit in Go; the Go core remains the authority for saved projects.
-import type { Asset, Clip, Project, Rational, Track } from './types'
+import { EFFECTS, TRANSITIONS } from './catalog'
+import { defaults, type Asset, type Clip, type Keyframe, type NumericProp, type Project, type Rational, type Track } from './types'
 import { endOf, findClip, snapFrame, speedOf } from './time'
 
 export class EditError extends Error {}
-
-/** Operations the Go core implements. Everything else is preview-only. */
-export const CORE_OPS = new Set([
-  'settings.update', 'media.import', 'media.remove', 'track.add', 'track.update', 'track.move', 'track.delete',
-  'clip.add', 'clip.move', 'clip.trim', 'clip.split', 'clip.slip', 'clip.speed', 'clip.delete',
-])
-export const PREVIEW_OPS = ['clip.insert', 'clip.update'] as const
 
 type Params = Record<string, any>
 
@@ -123,8 +117,49 @@ const handlers: Record<string, (p: Project, v: Params) => void> = {
   },
   'clip.update': (p, { clipId, props, ...rest }) => {
     const { clip } = clipRef(p, clipId)
+    if (rest.transition?.type === 'none') rest.transition = undefined
+    if (rest.mask !== undefined) {
+      props = { ...props, mask: rest.mask }
+      delete rest.mask
+    }
     Object.assign(clip, rest)
     if (props) clip.props = { ...clip.props, ...props }
+  },
+  'text.add': (p, { id, trackId, startUs = 0, durationUs = 4e6, x, y, ...style }) => {
+    const t = track(p, trackId)
+    if (t.kind !== 'text' && t.kind !== 'caption') fail('text needs a text or caption track')
+    const caption = t.kind === 'caption'
+    const text = { size: caption ? 4.6 : 9, weight: caption ? 500 : 600, color: '#ffffff', align: 'center', letterSpacing: 0, animation: 'none', background: caption, ...style }
+    handlers['clip.insert'](p, { trackId, clip: { id, startUs, durationUs, text, props: { x: x ?? 0, y: y ?? (caption ? 39 : 0) } } })
+  },
+  'effect.apply': (p, v) => {
+    const { clip } = clipRef(p, v.clipId)
+    if (!EFFECTS.some((e) => e.id === v.effect)) fail(`unknown effect "${v.effect}"`)
+    clip.effects = [...(clip.effects ?? []).filter((e) => e !== v.effect), v.effect]
+  },
+  'effect.remove': (p, v) => {
+    const { clip } = clipRef(p, v.clipId)
+    clip.effects = clip.effects?.filter((e) => e !== v.effect)
+  },
+  'transition.add': (p, v) => {
+    const { clip } = clipRef(p, v.clipId)
+    if (!TRANSITIONS.some((t) => t.id === v.type)) fail(`unknown transition "${v.type}"`)
+    clip.transition = { type: v.type, durationUs: v.durationUs || 6e5 }
+  },
+  'transition.remove': (p, v) => void (clipRef(p, v.clipId).clip.transition = undefined),
+  'keyframe.add': (p, v) => {
+    const { clip } = clipRef(p, v.clipId)
+    const name = v.property as NumericProp
+    if (!(name in defaults) || v.property === 'mask') fail(`unknown property "${name}"`)
+    const key: Keyframe = { atUs: v.atUs, value: v.value, ...(v.ease && { ease: v.ease }) }
+    clip.keys = { ...clip.keys, [name]: [...(clip.keys?.[name] ?? []).filter((k) => k.atUs !== v.atUs), key].sort((a, b) => a.atUs - b.atUs) }
+  },
+  'keyframe.remove': (p, v) => {
+    const { clip } = clipRef(p, v.clipId)
+    const name = v.property as NumericProp
+    const { [name]: old = [], ...rest } = clip.keys ?? {}
+    const left = v.atUs === undefined ? [] : old.filter((k) => k.atUs !== v.atUs)
+    clip.keys = left.length ? { ...rest, [name]: left } : rest
   },
   'clip.move': (p, v) => {
     const { track: from, clip } = clipRef(p, v.clipId)

@@ -29,7 +29,7 @@ type assetRef struct {
 
 type trackAddParams struct {
 	ID    string            `json:"id,omitempty" jsonschema:"track ID to assign; generated when omitted"`
-	Kind  project.TrackKind `json:"kind" jsonschema:"video or audio"`
+	Kind  project.TrackKind `json:"kind" jsonschema:"video, audio, text, caption or adjustment"`
 	Name  string            `json:"name,omitempty" jsonschema:"display name"`
 	Index *int              `json:"index,omitempty" jsonschema:"position in the track list; appended (topmost) when omitted"`
 }
@@ -107,7 +107,7 @@ func init() {
 		return nil, nil
 	})
 
-	define("track.add", "Add an empty video or audio track. Later video tracks appear above earlier ones.", func(s *state, p trackAddParams) (any, error) {
+	define("track.add", "Add an empty track. Later tracks appear above earlier ones; adjustment tracks change everything below them.", func(s *state, p trackAddParams) (any, error) {
 		t := project.Track{ID: newID(p.ID, "track"), Kind: p.Kind, Name: p.Name, Clips: []project.Clip{}}
 		i := len(s.Timeline.Tracks)
 		if p.Index != nil {

@@ -48,7 +48,7 @@ export function copySelected() {
 }
 
 export async function paste(at = transport.timeUs) {
-  const { project, source, run, select, notify } = editor()
+  const { project, run, select, notify } = editor()
   if (!clipboard.length) return notify('Copy a clip first', true)
   const first = Math.min(...clipboard.map((c) => c.clip.startUs))
   const working = structuredClone(project.tracks)
@@ -61,10 +61,7 @@ export async function paste(at = transport.timeUs) {
     const startUs = fit(track, item.clip.durationUs, at + item.clip.startUs - first)
     track.clips.push({ ...item.clip, id, startUs })
     ids.push(id)
-    if (source.kind === 'core') {
-      const { assetId, sourceStartUs, durationUs } = item.clip
-      ops.push({ op: 'clip.add', params: { id, trackId: track.id, assetId, startUs, sourceStartUs, durationUs } })
-    } else ops.push({ op: 'clip.insert', params: { trackId: track.id, clip: { ...item.clip, id, startUs } } })
+    ops.push({ op: 'clip.insert', params: { trackId: track.id, clip: { ...item.clip, id, startUs } } })
   }
   if (await run(ops, 'Paste')) select(ids)
 }

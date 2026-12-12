@@ -16,7 +16,16 @@ type TrackKind string
 const (
 	TrackVideo TrackKind = "video"
 	TrackAudio TrackKind = "audio"
+	// Text and caption tracks hold text clips; captions are kept apart so they can
+	// be exported as subtitles.
+	TrackText    TrackKind = "text"
+	TrackCaption TrackKind = "caption"
+	// Adjustment clips change everything below them.
+	TrackAdjustment TrackKind = "adjustment"
 )
+
+// HoldsMedia reports whether clips on this kind of track show an asset.
+func (k TrackKind) HoldsMedia() bool { return k == TrackVideo || k == TrackAudio }
 
 type Track struct {
 	ID     string    `json:"id"`
@@ -31,13 +40,25 @@ type Track struct {
 
 // A clip occupies the half-open interval [StartUS, StartUS + DurationUS).
 type Clip struct {
-	ID            string `json:"id"`
-	AssetID       string `json:"assetId"`
+	ID string `json:"id"`
+	// AssetID is empty on text, caption and adjustment tracks.
+	AssetID       string `json:"assetId,omitempty"`
+	Name          string `json:"name,omitempty"`
 	StartUS       int64  `json:"startUs"`
 	SourceStartUS int64  `json:"sourceStartUs"`
 	DurationUS    int64  `json:"durationUs"`
 	// Speed is source time per timeline time; absent means 1/1.
 	Speed *Rational `json:"speed,omitempty"`
+	// Props holds only values that differ from Properties defaults. A property
+	// with keyframes ignores its Props value.
+	Props map[string]float64    `json:"props,omitempty"`
+	Keys  map[string][]Keyframe `json:"keys,omitempty"`
+	Mask  string                `json:"mask,omitempty"`
+	// Effects are applied in order.
+	Effects []string `json:"effects,omitempty"`
+	// Transition plays at the start of the clip, over the end of the one before it.
+	Transition *Transition `json:"transition,omitempty"`
+	Text       *Text       `json:"text,omitempty"`
 }
 
 // Keep serialized timestamps exact in JavaScript as well as Go.
@@ -77,18 +98,24 @@ func (t Timeline) validate(p Project) error {
 		if err := registerID(tracks, track.ID, "track"); err != nil {
 			return err
 		}
-		if track.Kind != TrackVideo && track.Kind != TrackAudio {
+		switch track.Kind {
+		case TrackVideo, TrackAudio, TrackText, TrackCaption, TrackAdjustment:
+		default:
 			return fmt.Errorf("track %q has unknown kind %q", track.ID, track.Kind)
 		}
 		for _, clip := range track.Clips {
 			if err := registerID(clips, clip.ID, "clip"); err != nil {
 				return err
 			}
-			if strings.TrimSpace(clip.AssetID) == "" {
-				return fmt.Errorf("clip %q requires an asset ID", clip.ID)
+			if err := clip.validateLook(track.Kind); err != nil {
+				return fmt.Errorf("clip %q: %w", clip.ID, err)
+			}
+			wantsText := track.Kind == TrackText || track.Kind == TrackCaption
+			if wantsText != (clip.Text != nil) || track.Kind.HoldsMedia() != (clip.AssetID != "") {
+				return fmt.Errorf("clip %q does not belong on %s track %q", clip.ID, track.Kind, track.ID)
 			}
 			asset, ok := assets[clip.AssetID]
-			if !ok {
+			if clip.AssetID != "" && !ok {
 				return fmt.Errorf("clip %q references unknown asset %q", clip.ID, clip.AssetID)
 			}
 			if !clip.SpeedRatio().ValidSpeed() {
@@ -101,7 +128,7 @@ func (t Timeline) validate(p Project) error {
 			if asset.TimeBounded() && clip.SourceEndUS() > asset.DurationUS {
 				return fmt.Errorf("clip %q reads past the end of asset %q", clip.ID, asset.ID)
 			}
-			if asset.Kind != KindOffline && !track.Accepts(asset) {
+			if ok && asset.Kind != KindOffline && !track.Accepts(asset) {
 				return fmt.Errorf("asset %q cannot be placed on %s track %q", asset.ID, track.Kind, track.ID)
 			}
 		}
@@ -110,8 +137,8 @@ func (t Timeline) validate(p Project) error {
 }
 
 // TimeBounded reports whether the asset has a known, finite duration.
-func (a Asset) TimeBounded() bool {
-	return a.Kind == KindVideo || a.Kind == KindAudio
+func (a *Asset) TimeBounded() bool {
+	return a != nil && (a.Kind == KindVideo || a.Kind == KindAudio)
 }
 
 func (t Track) Accepts(a Asset) bool {

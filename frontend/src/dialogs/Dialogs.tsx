@@ -19,6 +19,7 @@ export default function Dialogs({ name }: { name: DialogName }) {
   switch (name) {
     case 'welcome': return <Welcome />
     case 'new-project': return <NewProject />
+    case 'save': return <SaveProject />
     case 'project-settings': return <ProjectSettings />
     case 'export': return <Export />
     case 'queue': return <Queue />
@@ -105,14 +106,42 @@ function Welcome() {
   )
 }
 
+/** Replaces characters Windows forbids in file names; Sinhala names are fine. */
+const fileName = (name: string) => `${name.trim().replace(/[<>:"/\\|?*\p{Cc}]/gu, '-').replace(/^\.+|[. ]+$/g, '')}.json`
+
+function SaveProject() {
+  const project = useEditor((s) => s.project)
+  const [name, setName] = useState(project.name)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const save = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      await useEditor.getState().saveToCore(fileName(name), name.trim())
+      close()
+      useEditor.getState().notify(`Saved ${fileName(name)}. Further edits are saved automatically.`)
+    } catch (e) {
+      setError(errorText(e))
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal title="Save as project file" onClose={close} footer={<><Button onClick={close}>Cancel</Button><Button variant="solid" disabled={busy || !name.trim()} onClick={() => void save()}>{busy ? 'Saving' : 'Save project'}</Button></>}>
+      <Field label="Name" hint={`Creates ${fileName(name)} in the workspace`}><TextInput aria-label="Project name" autoFocus className="w-64" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} /></Field>
+      <p className="pt-2 text-dim">Copies the timeline and its {project.assets.length} media files. The command line and MCP clients can then edit the same project.</p>
+      {error && <p className="pt-2 text-danger">{error}</p>}
+    </Modal>
+  )
+}
+
 function NewProject() {
   const core = useEditor((s) => s.core === 'online')
   const [name, setName] = useState('Untitled project')
-  const [saved, setSaved] = useState(false)
+  const [saved, setSaved] = useState(true)
   const [settings, setSettings] = useState<Settings>({ width: 1920, height: 1080, fps: { num: 30, den: 1 }, sampleRate: 48000 })
   const [error, setError] = useState('')
-  // Characters Windows forbids in file names are replaced; Sinhala names are fine.
-  const file = `${name.trim().replace(/[<>:"/\\|?*\p{Cc}]/gu, '-').replace(/^\.+|[. ]+$/g, '')}.json`
+  const file = fileName(name)
   const create = async () => {
     const { open, openCore } = useEditor.getState()
     try {
@@ -137,7 +166,7 @@ function NewProject() {
         <Switch label="Save to disk with the PKV core" checked={saved && core} disabled={!core} onChange={setSaved} />
       </Field>
       <div className="pt-2">
-        {saved && core ? <Note>Core projects support video and audio editing today. Titles, looks, effects, transitions and keyframes work only in demo projects for now.</Note> : <Note>Demo projects have every preview feature and stay in this browser.</Note>}
+        {!(saved && core) && <Note>This project will stay in this browser. Use File, Save as project file to keep it on disk.</Note>}
       </div>
       {error && <p className="pt-2 text-danger">{error}</p>}
     </Modal>

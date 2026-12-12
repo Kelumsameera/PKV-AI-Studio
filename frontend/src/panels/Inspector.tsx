@@ -22,7 +22,6 @@ const AVAILABLE: Record<TrackKind, Tab[]> = {
 
 export function Inspector() {
   const project = useEditor((s) => s.project)
-  const core = useEditor((s) => s.source.kind === 'core')
   const id = useEditor((s) => s.selection[0])
   const count = useEditor((s) => s.selection.length)
   const [wanted, setWanted] = useState<Tab>('Video')
@@ -44,7 +43,6 @@ export function Inspector() {
         ))}
       </div>
       <div role="tabpanel" className="min-h-0 flex-1 overflow-y-auto pb-4" key={clip.id}>
-        {core && tab !== 'Speed' && <p className="border-b border-line bg-warn/8 px-3 py-2 text-[11px] text-warn">Saved projects cannot store these properties yet. Use a demo project to try them.</p>}
         {track.locked && <p className="border-b border-line px-3 py-2 text-[11px] text-dim">This track is locked.</p>}
         <fieldset disabled={track.locked} className={cn('min-w-0', track.locked && 'pointer-events-none opacity-50')}>
           <Panel tab={tab} clip={clip} />
@@ -151,7 +149,7 @@ const Row = memo(({ clip, prop, label, min, max, unit }: { clip: Clip; prop: Num
     if (!keys) return patch(clip, { [prop]: v }, label, `${clip.id}-${prop}`)
     // An animated property records the change at the playhead.
     const at = local(transport.timeUs)
-    const next = [...keys.filter((k) => !near(k.atUs, at)), { atUs: at, value: v }].sort((a, b) => a.atUs - b.atUs)
+    const next = [...keys.filter((k) => !near(k.atUs, at)), { ...keys.find((k) => near(k.atUs, at)), atUs: at, value: v }].sort((a, b) => a.atUs - b.atUs)
     update(clip, { keys: { ...clip.keys, [prop]: next } }, label, `${clip.id}-${prop}-${at}`)
   }
   const toggleKey = () => {
@@ -225,6 +223,8 @@ function AudioSection({ clip }: { clip: Clip }) {
   )
 }
 
+const EASINGS = [['smooth', 'Smooth'], ['linear', 'Linear'], ['in', 'Ease in'], ['out', 'Ease out'], ['hold', 'Hold']].map(([value, label]) => ({ value, label }))
+
 function AnimationSection({ clip }: { clip: Clip }) {
   const settings = useEditor((s) => s.project.settings)
   const keyed = Object.entries(clip.keys ?? {})
@@ -250,6 +250,8 @@ function AnimationSection({ clip }: { clip: Clip }) {
                   className="rounded border border-line bg-raised px-1.5 py-0.5 font-mono text-[11px] hover:border-accent">{timecode(settings, k.atUs).slice(3)} {Math.round(k.value)}</button>
               ))}
             </span>
+            <Select label={`${prop} easing`} className="w-19" value={list[0].ease ?? 'smooth'} options={EASINGS}
+              onChange={(v) => update(clip, { keys: { ...clip.keys, [prop]: list.map(({ ease: _, ...k }) => (v === 'smooth' ? k : { ...k, ease: v })) } }, 'Change easing')} />
             <IconButton size="small" label={`Clear ${prop} keyframes`} onClick={() => update(clip, { keys: Object.fromEntries(keyed.filter(([p]) => p !== prop)) }, 'Clear keyframes')}><X /></IconButton>
           </div>
         ))}
