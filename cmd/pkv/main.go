@@ -17,7 +17,7 @@ func run(args []string, output io.Writer) error {
 	}
 	switch args[1] {
 	case "new":
-		p := project.Project{SchemaVersion: project.CurrentVersion, Name: args[2]}
+		p := project.New(args[2])
 		if err := p.Validate(); err != nil {
 			return err
 		}

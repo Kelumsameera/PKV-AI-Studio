@@ -1,4 +1,8 @@
 .local/
 build/
-node_modules/
+dist/
+node_modules
 __pycache__/
+*.tsbuildinfo
+*.json.lock
+*.json.history/
