@@ -1,6 +1,6 @@
 # PKV AI Studio
 
-AI-native Windows video editor by PKV TECHNOLOGIES, in development. People and AI agents edit the same projects through one Go core. Rendering and export do not exist yet. See [PROJECT_STATE.md](PROJECT_STATE.md) for what works.
+AI-native Windows video editor by PKV TECHNOLOGIES, in development. People and AI agents edit the same projects through one Go core. Exports are drawn and encoded by a native C++ engine. See [PROJECT_STATE.md](PROJECT_STATE.md) for what works.
 
 ## Run the interface
 
@@ -8,8 +8,11 @@ Needs Go 1.26 or later, Node.js 22 or later and FFmpeg (`ffprobe`) on PATH. Buil
 
 ```powershell
 powershell -File scripts\setup-frontend.ps1
-go build -o "$env:LOCALAPPDATA\PKV-AI-Studio\Build\" ./cmd/...
+powershell -File scripts\setup-toolchain.ps1
+powershell -File scripts\build.ps1
 ```
+
+`setup-toolchain.ps1` downloads the C++ compiler, CMake, Ninja and the LGPL FFmpeg libraries with checked hashes; run it once. `build.ps1` builds the render engine and the Go programs.
 
 Then, in two terminals:
 
@@ -37,12 +40,17 @@ pkv-video track add demo.json --id titles --kind text
 pkv-video text add demo.json --track-id titles --content "ආයුබෝවන්" --animation rise
 pkv-video effect list
 pkv-video keyframe properties
+pkv-video preview frame demo.json --at-us 1000000 --output frame.png
+pkv-video render demo.json --output demo.mp4 --resolution 1080p --encoder auto
+pkv-video export verify demo.mp4
 pkv-video hardware detect
 ```
 
+`render` writes H.264 or HEVC with AAC audio to MP4 or MOV. Automatic mode uses the first hardware encoder that works, then software. Every export is decoded and checked before it gets its final name, and existing files are kept unless `--overwrite` is given.
+
 ## MCP
 
-`pkv-mcp` is a stdio server that exposes every core operation. It opens only projects and media inside its workspace, plus folders given with `--media-dir`.
+`pkv-mcp` is a stdio server that exposes every core operation. It opens only projects and media inside its workspace, plus folders given with `--media-dir`. Agents can look at a frame with `frame_render`, and export with `render_start` and `render_status` into the workspace's `exports` folder.
 
 ```powershell
 claude mcp add pkv-ai-studio -- "$env:LOCALAPPDATA\PKV-AI-Studio\Build\pkv-mcp.exe" --workspace "$env:LOCALAPPDATA\PKV-AI-Studio\Projects"

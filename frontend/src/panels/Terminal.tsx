@@ -141,7 +141,7 @@ function Logs() {
   const log = useEditor((s) => s.log)
   return (
     <div className="selectable h-full overflow-y-auto p-2.5 font-mono">
-      <p className="pb-1 text-dim">Render logs will appear here once the native engine runs. Editing activity:</p>
+      <p className="pb-1 text-dim">Editing and export activity. Progress is in File, Render queue.</p>
       {log.map((l) => <div key={l.id} className={cn(l.level === 'error' && 'text-danger')}><span className="text-faint">{l.time}</span> {l.text}</div>)}
     </div>
   )
@@ -149,10 +149,11 @@ function Logs() {
 
 function Connections() {
   const core = useEditor((s) => s.core)
+  const engine = useEditor((s) => s.engine)
   const rows = [
     ['PKV core API', core === 'online' ? 'Connected' : core === 'checking' ? 'Checking' : 'Not running. Start pkv-server.', core === 'online'],
     ['MCP server', 'Started by each AI client over stdio, so its status is not visible here.', undefined],
-    ['Native render engine', 'Not built yet', false],
+    ['Native render engine', engine ? 'Ready' : 'Not found. Run scripts/build.ps1.', engine],
     ['Python AI worker', 'Not built yet', false],
   ] as const
   return (

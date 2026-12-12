@@ -1,15 +1,15 @@
-import { Clapperboard, FilePlus2, FolderOpen, LayoutTemplate, Trash2 } from 'lucide-react'
+import { Clapperboard, FilePlus2, FolderOpen, LayoutTemplate } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { api, type ProjectFile } from '@/backend/api'
-import { Button, cn, Field, IconButton, Modal, Note, NumberInput, Select, Switch, TextInput } from '@/components/ui'
+import { api, fileName, type ProjectFile, type RenderJob } from '@/backend/api'
+import { Button, cn, Field, Modal, Note, NumberInput, Select, Switch, TextInput } from '@/components/ui'
 import { emptyProject, TEMPLATES } from '@/dev/demo'
-import { newId } from '@/model/ops'
 import { fpsLabel, projectEnd, timecode } from '@/model/time'
 import type { Rational, Settings } from '@/model/types'
 import { HardwareTable } from '@/panels/Hardware'
 import { PROVIDERS } from '@/panels/Assistant'
 import { errorText, useEditor } from '@/state/editor'
 import { customize, openDialog, performanceOf, PROFILES, useUi, type DialogName, type Profile } from '@/state/ui'
+import { transport } from '@/state/transport'
 import { SHORTCUTS } from '@/state/shortcuts'
 import { useTemplate } from './templates'
 
@@ -106,9 +106,6 @@ function Welcome() {
   )
 }
 
-/** Replaces characters Windows forbids in file names; Sinhala names are fine. */
-const fileName = (name: string) => `${name.trim().replace(/[<>:"/\\|?*\p{Cc}]/gu, '-').replace(/^\.+|[. ]+$/g, '')}.json`
-
 function SaveProject() {
   const project = useEditor((s) => s.project)
   const [name, setName] = useState(project.name)
@@ -188,58 +185,146 @@ function ProjectSettings() {
   )
 }
 
-const ENCODERS = [['auto', 'Automatic'], ['h264_qsv', 'H.264, Intel Quick Sync'], ['hevc_qsv', 'H.265, Intel Quick Sync'], ['cpu', 'CPU']]
+const options = (list: string[][]) => list.map(([value, label]) => ({ value, label }))
+const CODECS = options([['h264', 'H.264, plays everywhere'], ['hevc', 'H.265, smaller files']])
+const QUALITIES = options([['draft', 'Draft'], ['standard', 'Standard'], ['high', 'High'], ['custom', 'Custom bitrate']])
+const HARDWARE = [['qsv', 'Intel Quick Sync'], ['nvenc', 'NVIDIA NVENC'], ['amf', 'AMD AMF']]
 
 function Export() {
   const project = useEditor((s) => s.project)
+  const source = useEditor((s) => s.source)
   const hardware = useEditor((s) => s.hardware)
+  const ready = useEditor((s) => s.core === 'online' && s.engine)
   const [name, setName] = useState(project.name)
-  const [mode, setMode] = useState('smart')
   const [format, setFormat] = useState('mp4')
+  const [codec, setCodec] = useState('h264')
   const [encoder, setEncoder] = useState('auto')
+  const [quality, setQuality] = useState('standard')
   const [bitrate, setBitrate] = useState(12)
-  const [settings, setSettings] = useState(project.settings)
-  const audioOnly = format === 'wav'
-  const verified = (id: string) => hardware?.encoders.some((e) => e.name === id && e.verified)
-  const queue = () => {
-    const summary = audioOnly ? 'WAV audio' : `${format.toUpperCase()}, ${settings.width}×${settings.height}, ${fpsLabel(settings.fps)} fps, ${bitrate} Mbps, ${ENCODERS.find(([v]) => v === encoder)![1]}`
-    useUi.setState((s) => ({ jobs: [...s.jobs, { id: newId('job'), name, summary, created: new Date().toLocaleTimeString() }], dialog: 'queue' }))
+  const [size, setSize] = useState('project')
+  const [rate, setRate] = useState('project')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [frameFailed, setFrameFailed] = useState(false)
+  const [at] = useState(() => Math.min(transport.timeUs, Math.max(0, projectEnd(project) - 1)))
+  const { width, height } = project.settings
+  const short = size === 'project' ? Math.min(width, height) : Number(size)
+  const even = (v: number) => Math.round((v * short) / Math.min(width, height) / 2) * 2
+  const encoders = [
+    ['auto', 'Automatic'],
+    ...HARDWARE.filter(([id]) => hardware?.encoders.some((e) => e.name === `${codec}_${id}` && e.verified)),
+    ['software', 'Software (CPU)'],
+  ]
+  const start = async () => {
+    setBusy(true)
+    setError('')
+    const [num, den] = rate.split('/').map(Number)
+    try {
+      const editor = useEditor.getState()
+      if (editor.source.kind !== 'core') await editor.saveToCore(fileName(name), name.trim())
+      await useEditor.getState().startRender({
+        file: fileName(name, format), codec: codec as 'h264' | 'hevc',
+        encoder: encoder === 'auto' || encoder === 'software' ? encoder : `${codec}_${encoder}`,
+        ...(quality === 'custom' ? { videoBitrate: Math.round(bitrate * 1e6) } : { quality }),
+        ...(size !== 'project' && { shortSide: short }),
+        ...(rate !== 'project' && { fps: { num, den } }),
+      })
+      openDialog('queue')
+    } catch (e) {
+      setError(errorText(e))
+      setBusy(false)
+    }
   }
   return (
-    <Modal title="Export" onClose={close} footer={<><Button onClick={close}>Cancel</Button><Button variant="solid" disabled={!name.trim()} onClick={queue}>Add to queue</Button></>}>
-      <div className="pb-2"><Note tone="warn">Export needs the native render engine, which is not built yet. Settings can be queued now, but no video file is produced.</Note></div>
-      <Field label="File name"><TextInput aria-label="File name" className="w-56" value={name} onChange={(e) => setName(e.target.value)} /></Field>
-      <Field label="Mode" hint={{ fast: 'Hardware encoding first', smart: 'Hardware encoding with render caching', quality: 'Best quality, slower', compatible: 'CPU only, most reliable' }[mode]}>
-        <Select label="Export mode" className="w-44" value={mode} onChange={setMode} options={[['fast', 'Fast'], ['smart', 'Smart'], ['quality', 'High quality'], ['compatible', 'Compatibility']].map(([value, label]) => ({ value, label }))} />
-      </Field>
-      <Field label="Format"><Select label="Format" className="w-44" value={format} onChange={setFormat} options={[['mp4', 'MP4'], ['mov', 'MOV'], ['webm', 'WebM'], ['wav', 'WAV, audio only']].map(([value, label]) => ({ value, label }))} /></Field>
-      {!audioOnly && (
-        <>
-          <FormatFields value={settings} onChange={setSettings} />
-          <Field label="Encoder" hint={encoder.endsWith('_qsv') ? (verified(encoder) ? 'Verified with the FFmpeg executable on this computer' : 'Not verified on this computer') : undefined}>
-            <Select label="Encoder" className="w-44" value={encoder} onChange={setEncoder} options={ENCODERS.map(([value, label]) => ({ value, label }))} />
-          </Field>
-          <Field label="Video bitrate"><NumberInput label="Video bitrate" className="w-24" value={bitrate} min={1} max={200} unit="Mbps" onChange={setBitrate} /></Field>
-        </>
+    <Modal title="Export" onClose={close} footer={<><Button onClick={close}>Cancel</Button><Button variant="solid" disabled={!ready || busy || !name.trim()} onClick={() => void start()}>{busy ? 'Starting' : source.kind === 'core' ? 'Export' : 'Save and export'}</Button></>}>
+      {!ready && <div className="pb-2"><Note tone="warn">Export needs the PKV core with the native render engine. Start pkv-server, and build the engine with scripts/build.ps1 if it is missing.</Note></div>}
+      {ready && source.kind === 'core' && !frameFailed && (
+        <figure className="pb-3">
+          <img src={api.frameUrl(source.file, at, 360, project.revision)} alt="Exported picture at the playhead" onError={() => setFrameFailed(true)}
+            className="mx-auto max-h-44 rounded bg-black" style={{ aspectRatio: `${width} / ${height}` }} />
+          <figcaption className="pt-1 text-center text-[11px] text-dim">Drawn by the render engine at {timecode(project.settings, at)}</figcaption>
+        </figure>
       )}
+      <Field label="File name" hint="Saved in the workspace's exports folder"><TextInput aria-label="File name" className="w-56" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} /></Field>
+      <Field label="Format"><Select label="Format" className="w-56" value={format} onChange={setFormat} options={options([['mp4', 'MP4'], ['mov', 'MOV']])} /></Field>
+      <Field label="Resolution" hint={`${even(width)}×${even(height)}`}>
+        <Select label="Resolution" className="w-56" value={size} onChange={setSize} options={options([['project', 'Same as the project'], ['720', '720p'], ['1080', '1080p'], ['1440', '1440p'], ['2160', '4K']])} />
+      </Field>
+      <Field label="Frame rate">
+        <Select label="Frame rate" className="w-56" value={rate} onChange={setRate} options={[{ value: 'project', label: `Same as the project, ${fpsLabel(project.settings.fps)} fps` }, ...RATES.map((r) => ({ value: rateKey(r), label: `${fpsLabel(r)} fps` }))]} />
+      </Field>
+      <Field label="Codec"><Select label="Codec" className="w-56" value={codec} onChange={(v) => { setCodec(v); setEncoder('auto') }} options={CODECS} /></Field>
+      <Field label="Encoder" hint={encoder === 'auto' ? 'Uses the graphics chip if it works, otherwise the CPU' : undefined}>
+        <Select label="Encoder" className="w-56" value={encoder} onChange={setEncoder} options={options(encoders)} />
+      </Field>
+      <Field label="Quality"><Select label="Quality" className="w-56" value={quality} onChange={setQuality} options={QUALITIES} /></Field>
+      {quality === 'custom' && <Field label="Video bitrate"><NumberInput label="Video bitrate" className="w-24" value={bitrate} min={1} max={200} unit="Mbps" onChange={setBitrate} /></Field>}
       <Field label="Duration"><span className="font-mono">{timecode(project.settings, projectEnd(project))}</span></Field>
+      {error && <p className="pt-2 text-danger">{error}</p>}
     </Modal>
   )
 }
 
+const minutes = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`)
+
+function describe(j: RenderJob) {
+  switch (j.state) {
+    case 'queued': return 'Waiting for its turn'
+    case 'running': return `Frame ${j.framesDone} of ${j.framesTotal}${j.encoder ? `, ${j.encoder}` : ''}${j.remainingMs ? `, about ${minutes(j.remainingMs)} left` : ''}`
+    case 'verifying': return 'Checking the finished file'
+    case 'cancelled': return 'Cancelled'
+    case 'failed': return j.error ?? 'Failed'
+    case 'done': {
+      const r = j.result!
+      return `${r.file.width}×${r.file.height}, ${fpsLabel(r.file.fps)} fps, ${(r.file.sizeBytes / 1e6).toFixed(1)} MB. ${j.encoder} took ${minutes(r.elapsedMs)}${r.note ? `. ${r.note}` : ''}`
+    }
+  }
+}
+
 function Queue() {
-  const jobs = useUi((s) => s.jobs)
+  const [jobs, setJobs] = useState<RenderJob[]>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let timer = 0
+    let stopped = false
+    const poll = async () => {
+      try {
+        const next = await api.renders()
+        if (stopped) return
+        setJobs(next)
+        setError('')
+      } catch (e) {
+        if (!stopped) setError(errorText(e))
+      }
+      if (!stopped) timer = window.setTimeout(poll, 700)
+    }
+    void poll()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [])
   return (
     <Modal title="Render queue" onClose={close} footer={<Button variant="outline" onClick={() => openDialog('export')}>Add export</Button>}>
-      {!jobs.length && <p className="py-4 text-center text-dim">The queue is empty.</p>}
-      {jobs.map((j) => (
-        <div key={j.id} className="flex items-center gap-3 border-b border-line py-2">
-          <span className="min-w-0 flex-1"><span className="block truncate">{j.name}</span><span className="block text-[11px] text-dim">{j.summary}</span></span>
-          <span className="shrink-0 text-[11px] text-warn">Waiting for the render engine</span>
-          <IconButton label={`Remove ${j.name}`} onClick={() => useUi.setState({ jobs: jobs.filter((o) => o !== j) })}><Trash2 /></IconButton>
-        </div>
-      ))}
-      {jobs.length > 0 && <p className="pt-3 text-dim">Nothing is being rendered. The queue is cleared when this page reloads.</p>}
+      {error && <p className="pb-2 text-danger">{error}</p>}
+      {jobs && !jobs.length && <p className="py-4 text-center text-dim">The queue is empty.</p>}
+      {[...(jobs ?? [])].reverse().map((j) => {
+        const active = j.state === 'queued' || j.state === 'running' || j.state === 'verifying'
+        return (
+          <div key={j.id} className="border-b border-line py-2">
+            <div className="flex items-center gap-3">
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{j.output.split('/').pop()}</span>
+                <span className={cn('block text-[11px]', j.state === 'failed' ? 'text-danger' : 'text-dim')}>{describe(j)}</span>
+              </span>
+              {active && <Button onClick={() => void api.cancelRender(j.id).catch((e) => setError(errorText(e)))}>Cancel</Button>}
+              {j.state === 'done' && <a className="rounded px-2 py-1 text-accent hover:underline" href={api.renderUrl(j.id)} target="_blank" rel="noreferrer">Play</a>}
+            </div>
+            {active && <progress aria-label={`Progress of ${j.output}`} className="mt-1.5 h-1 w-full accent-accent" max={j.framesTotal} value={j.framesDone} />}
+          </div>
+        )
+      })}
+      {!!jobs?.length && <p className="pt-3 text-dim">Files are in the workspace's exports folder. Exports continue when this window is closed.</p>}
     </Modal>
   )
 }

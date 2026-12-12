@@ -5,7 +5,7 @@ import { applyOps } from '@/model/ops'
 import { findClip, toRational } from '@/model/time'
 import type { Operation } from '@/model/types'
 import { errorText, useEditor } from '@/state/editor'
-import { api } from './api'
+import { api, fileName } from './api'
 
 type Kind = 'string' | 'int' | 'number' | 'bool' | 'ratio' | 'json'
 /** Parameters per operation; a trailing ! marks required ones. Mirrors internal/edit. */
@@ -43,6 +43,9 @@ const OTHER: Record<string, string> = {
   'timeline inspect': 'Show tracks and clips',
   'effect list': 'List effects',
   'transition list': 'List transitions',
+  'render': 'Export the open project; flags: ' + '--file --short-side --fps --codec --encoder --quality --video-bitrate --start-us --end-us',
+  'render status': 'Show exports, or one export by id',
+  'render cancel': 'Cancel an export by id',
   'hardware detect': 'Show verified hardware information',
   'script operations': 'List operations and their flags',
   undo: 'Undo the last edit',
@@ -68,7 +71,7 @@ function ratio(text: string) {
 }
 
 function parse(op: string, args: string[]): { operation: Operation; dryRun: boolean } {
-  const spec = OPERATIONS[op]
+  const spec = op === 'render' ? RENDER : OPERATIONS[op]
   const params: Record<string, unknown> = {}
   let dryRun = false
   for (let i = 0; i < args.length; i++) {
@@ -94,6 +97,11 @@ function parse(op: string, args: string[]): { operation: Operation; dryRun: bool
   const missing = Object.keys(spec).filter((k) => spec[k].endsWith('!') && params[k] === undefined)
   if (missing.length) throw new Error(`missing ${missing.map((m) => `--${kebab(m)}`).join(', ')}`)
   return { operation: { op, params }, dryRun }
+}
+
+/** Flags of the render command, which is not an editing operation. */
+const RENDER: Record<string, string> = {
+  file: 'string', shortSide: 'int', fps: 'ratio', codec: 'string', encoder: 'string', quality: 'string', videoBitrate: 'int', startUs: 'int', endUs: 'int',
 }
 
 const usage = () =>
@@ -143,7 +151,18 @@ export async function runCommand(line: string): Promise<{ output: unknown; error
       await state[group]()
       return { output: { revision: useEditor.getState().project.revision } }
     }
-    if (group === 'render') throw new Error('rendering needs the native engine, which is not built yet')
+    if (name === 'render status') return { output: rest[0] ? (await api.renders()).find((j) => j.id === rest[0]) ?? 'unknown job' : await api.renders() }
+    if (name === 'render cancel') {
+      if (!rest[0]) throw new Error('give the job id shown by render status')
+      return { output: await api.cancelRender(rest[0]) }
+    }
+    if (group === 'render') {
+      const { operation, dryRun } = parse('render', args.slice(1))
+      if (dryRun) throw new Error('render has no dry run')
+      const { file, ...params } = operation.params as Record<string, any>
+      const job = await state.startRender({ file: file ?? fileName(state.project.name, 'mp4'), ...params })
+      return { output: job }
+    }
     const op = `${group}.${verb}`
     if (!Object.hasOwn(OPERATIONS, op)) throw new Error(`unknown command "${name}". Type help for the list. This is not a system shell.`)
     const { operation, dryRun } = parse(op, rest)

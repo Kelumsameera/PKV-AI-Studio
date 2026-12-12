@@ -89,3 +89,30 @@ func inside(root, path string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && filepath.IsLocal(rel)
 }
+
+// FileName checks a name chosen by a remote client for a new file.
+func FileName(name string) error {
+	if name == "" || name != filepath.Base(name) || !filepath.IsLocal(name) || strings.ContainsAny(name, `<>:"|?*\/`) || strings.HasPrefix(name, ".") {
+		return fmt.Errorf("invalid file name %q", name)
+	}
+	return nil
+}
+
+// Folder creates a folder in the workspace if needed and returns its path.
+func (a *Access) Folder(name string) (string, error) {
+	dir := filepath.Join(a.Root(), name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, a.CheckMedia(dir)
+}
+
+// Numbered returns name, or the first free variant such as "clip (2).mp4".
+func Numbered(name string, taken func(string) bool) string {
+	ext := filepath.Ext(name)
+	candidate := name
+	for i := 2; taken(candidate); i++ {
+		candidate = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), i, ext)
+	}
+	return candidate
+}

@@ -14,6 +14,7 @@ import (
 	"pkv-ai-studio/internal/hardware"
 	"pkv-ai-studio/internal/media"
 	"pkv-ai-studio/internal/project"
+	"pkv-ai-studio/internal/render"
 	"pkv-ai-studio/internal/store"
 	"pkv-ai-studio/internal/workspace"
 )
@@ -34,6 +35,21 @@ type mediaInput struct {
 	Path string `json:"path" jsonschema:"media file, absolute or relative to the workspace"`
 }
 
+type renderInput struct {
+	projectInput
+	render.Request
+}
+
+type jobInput struct {
+	ID string `json:"id" jsonschema:"job ID returned by render_start"`
+}
+
+type frameInput struct {
+	Project   string `json:"project" jsonschema:"project file, relative to the workspace"`
+	AtUS      int64  `json:"atUs" jsonschema:"timeline position in microseconds"`
+	ShortSide int    `json:"shortSide,omitempty" jsonschema:"size of the shorter side in pixels, default 540"`
+}
+
 type batchInput struct {
 	Project      string      `json:"project" jsonschema:"project file, relative to the workspace"`
 	BaseRevision *int64      `json:"baseRevision,omitempty" jsonschema:"fail unless the project is at this revision"`
@@ -47,15 +63,17 @@ type batchStep struct {
 }
 
 // New builds a server restricted to one workspace plus extra read-only media directories.
-func New(dir string, mediaDirs []string) (*mcp.Server, error) {
+// The returned function cancels unfinished exports; call it before exiting.
+func New(dir string, mediaDirs []string) (*mcp.Server, func(), error) {
 	paths, err := workspace.New(dir, mediaDirs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	renders := render.NewQueue(paths)
 	a := &access{paths}
 	s := mcp.NewServer(&mcp.Implementation{Name: "pkv-ai-studio", Version: "0.1.0"}, &mcp.ServerOptions{
 		Instructions: "Edit video projects. Times are integer microseconds. Create a project, import media, add tracks, then add clips. " +
-			"Use edit_batch for several related changes: it is atomic. Rendering is not available yet.",
+			"Use edit_batch for several related changes: it is atomic. Check the picture with frame_render, then export with render_start and poll render_status until the state is done.",
 	})
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 
@@ -110,12 +128,40 @@ func New(dir string, mediaDirs []string) (*mcp.Server, error) {
 			return a.edit(ctx, in.Project, store.Request{BaseRevision: in.BaseRevision, DryRun: in.DryRun, Operations: ops})
 		})
 
+	add(s, &mcp.Tool{Name: "render_start", Description: "Export a project to a video file in the workspace's exports folder. Returns at once with a job to poll."},
+		func(_ context.Context, in renderInput) (any, error) {
+			return value(renders.Start(in.Project, in.Request))
+		})
+	add(s, &mcp.Tool{Name: "render_status", Description: "Read the progress and result of an export.", Annotations: readOnly},
+		func(_ context.Context, in jobInput) (any, error) { return value(renders.Job(in.ID)) })
+	add(s, &mcp.Tool{Name: "render_cancel", Description: "Cancel an export. No partial file is kept."},
+		func(_ context.Context, in jobInput) (any, error) { return value(renders.Cancel(in.ID)) })
+	add(s, &mcp.Tool{Name: "export_verify", Description: "Decode a video file completely and report its format, frame count, audio peak, black picture and problems.", Annotations: readOnly},
+		func(ctx context.Context, in mediaInput) (any, error) {
+			path, err := a.Media(a.Root(), in.Path)
+			if err != nil {
+				return nil, err
+			}
+			return value(render.Verify(ctx, path))
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "frame_render", Description: "Draw one timeline position exactly as an export would and return it as a picture.", Annotations: readOnly},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in frameInput) (*mcp.CallToolResult, any, error) {
+			if in.ShortSide == 0 {
+				in.ShortSide = 540
+			}
+			png, err := renders.Frame(ctx, in.Project, render.Options{ShortSide: in.ShortSide}, in.AtUS)
+			if err != nil {
+				return result(nil, err), nil, nil
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{Data: png, MIMEType: "image/png"}}}, nil, nil
+		})
+
 	for _, d := range edit.Definitions() {
 		if err := a.addOperation(s, d); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return s, nil
+	return s, renders.Close, nil
 }
 
 // addOperation turns an editing operation into a tool by adding the transaction

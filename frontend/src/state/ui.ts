@@ -7,13 +7,6 @@ export type Profile = 'low' | 'balanced' | 'high' | 'custom'
 export type LibraryTab =
   | 'media' | 'audio' | 'text' | 'captions' | 'effects' | 'transitions' | 'filters' | 'stickers' | 'motion' | 'templates' | 'ai'
 
-export interface ExportJob {
-  id: string
-  name: string
-  summary: string
-  created: string
-}
-
 export interface Performance {
   previewHeight: number
   previewFps: number
@@ -39,7 +32,6 @@ interface Ui extends Saved {
   zoom: number // timeline pixels per second
   safeAreas: boolean
   backdrop: string
-  jobs: ExportJob[]
   resize: (key: keyof Saved['layout'], size: number) => void
 }
 
@@ -82,7 +74,6 @@ export const useUi = create<Ui>((set) => ({
   zoom: 34,
   safeAreas: false,
   backdrop: '#000000',
-  jobs: [],
   resize: (key, size) => set((s) => ({ layout: { ...s.layout, [key]: size } })),
 }))
 

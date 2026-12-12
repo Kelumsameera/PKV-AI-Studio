@@ -1,7 +1,7 @@
 # PKV AI Studio development checkpoint
 
-- **Branch:** `develop`. Core `4471f41`, interface `880b25d`, then "Store titles, looks and keyframes in the core".
-- **Last verified (2026-12-12):** `go vet`, `go test ./...`, frontend typecheck and build. The interface was checked in Chromium at 1440x900 and 1100x700, dark and light.
+- **Branch:** `develop`. Core `4471f41`, interface `880b25d`, looks `9cd6066`, then "Add native render engine and export".
+- **Last verified (2026-12-13):** `go vet`, `go test ./...` (includes a real export), frontend typecheck, `scripts/build.ps1`. Real 1080p exports were checked with FFprobe, by eye and against the interface preview.
 
 ## Done
 
@@ -10,28 +10,33 @@
 - **Looks:** `internal/project/looks.go` defines the effects, transitions, numeric properties, masks, easing and text styles a project can hold. Text, caption and adjustment tracks are stored too.
 - **`pkv-video`, `pkv-mcp` (stdio), `pkv-server`** (loopback, bearer token, Host/Origin checks).
 - **Hardware detection:** real test encodes through the FFmpeg executable. `h264_qsv` and `hevc_qsv` pass on this PC; AV1 QSV, NVENC and AMF are unavailable.
+- **Render engine (`native-engine/`, C++20):** linked to the FFmpeg 9.1 libraries. `pkv_engine.dll` has a versioned C ABI; Go uses it through the isolated worker `pkv-render.exe` (one job as JSON on stdin, progress on stdout). CPU drawing of all layers, keyframes, masks, 12 effects and 11 transitions; DirectWrite text, checked with Sinhala; audio mix with fades, pitch-preserving speed and limiter; H.264 and HEVC through Quick Sync or software, AAC.
+- **Exports (`internal/render`):** planning, encoder fallback, cancel, verification, safe file names, one-at-a-time queue. Available in the CLI, API, MCP and the Export dialog.
 - **Interface (`frontend/`):** toolbar and menus, 11 library sections, browser preview, inspector, Canvas timeline, assistant panel, PKV command terminal, 12 dialogs, templates, shortcuts, themes. A demo can be saved as a project file, slider drags become one saved edit, and edits made by the CLI or an agent appear within about three seconds.
 
 ## Not done
 
-- Native C++ engine, rendering, export, GPU work, proxies and caches. Export only queues settings.
+- Direct3D 11 drawing, hardware decoding, zero-copy, proxies, caches, smart and incremental rendering. Only encoding uses the GPU.
+- WebM, AV1 and audio-only export. NVENC and AMF are tried but could not be tested here. HDR sources are untested.
+- Preview playback still uses the browser; only still frames come from the engine.
 - AI providers, speech recognition, media analysis. The assistant uses fixed keyword rules (`frontend/src/dev/planner.ts`) and says so.
 - SDKs, OpenAPI file, Wails shell, installer, CI, SQLite.
 - Playback frame rate of the interface is unmeasured: the test pane throttled all pages to about 1 fps.
 
 ## Decisions
 
-- `frontend/src/preview/compositor.ts` and `frontend/src/dev/` are the development adapter. The native engine replaces them; they are never used for export.
+- `frontend/src/preview/compositor.ts` and `frontend/src/dev/` are the development adapter. They are never used for export. `compositor.ts` and `native-engine/src/compositor.cpp` must draw the same looks: change both together.
 - `frontend/src/model/ops.ts` mirrors core operations for demo projects, `frontend/src/backend/terminal.ts` mirrors their flags, and `frontend/src/model/catalog.ts` mirrors `internal/project/looks.go`. Keep them in step with the Go code.
 - Large files live in `%LOCALAPPDATA%\PKV-AI-Studio`; `frontend/node_modules` is a junction to it.
-- Stay under the disk budget: about 9.5 GB was free on C:.
+- Stay under the disk budget: about 8 GB was free on C:.
+- llvm-mingw stands in for MSVC and the Windows SDK named in the specification because disk space is short. FFmpeg is the LGPL shared build.
 
-## Blocker
+## Measured on this PC (i5-1135G7, 1080p30, QSV)
 
-No C++ compiler, CMake, Ninja or FFmpeg development libraries are installed. Proposed small set: llvm-mingw, an LGPL shared FFmpeg 9.1 build, and CMake and Ninja from pip, about 260 MiB of downloads into `%LOCALAPPDATA%\PKV-AI-Studio\Dependencies`. The specification names MSVC and the Windows SDK; llvm-mingw is the smaller substitute while disk space is short.
+Encoded frames per second: one 1080p clip 40 to 52, clip with picture-in-picture 33, clip with vignette, grade and title 27. The 34 s demo exported in 50 s; a 24 s test using every effect and transition took 39 s and 331 MB in the engine. So complex 1080p timelines are slower than real time. Drawing on the CPU is the bottleneck.
 
 ## Next task
 
-Set up the toolchain, compile and link a minimal FFmpeg probe, then build the CPU render backend and C ABI. Without a toolchain: subtitle import and export (SRT, VTT), track markers, the OpenAPI file and the SDKs.
+Direct3D 11 drawing with HLSL and hardware decoding behind the same `Compositor` contract, keeping the CPU path as fallback. Then subtitle files (SRT, VTT), the OpenAPI file and the SDKs.
 
 Commands are in [README.md](README.md).

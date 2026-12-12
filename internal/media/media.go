@@ -32,6 +32,14 @@ func Tool(name string) (string, error) {
 	return path, nil
 }
 
+// SafeInput returns the FFmpeg options that open path. Media is untrusted, so network
+// access and playlists, which open further files, are refused. The formats match
+// native-engine/src/video.cpp.
+func SafeInput(path string) []string {
+	return []string{"-protocol_whitelist", "file", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,mpegvideo,flv,ogg,asf,mxf,mp3,wav,w64,flac,aac,ac3,eac3,aiff,caf,amr," +
+		"ape,wv,gif,apng,image2,png_pipe,jpeg_pipe,webp_pipe,bmp_pipe,tiff_pipe,h264,hevc,ivf,dv,nut", "-i", "file:" + path}
+}
+
 type probeOutput struct {
 	Streams []struct {
 		CodecType    string `json:"codec_type"`
@@ -68,9 +76,7 @@ func Probe(ctx context.Context, path string) (project.Asset, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	// The whitelist stops playlist-style media from opening network resources.
-	cmd := exec.CommandContext(ctx, ffprobe, "-v", "error", "-protocol_whitelist", "file",
-		"-show_streams", "-show_format", "-of", "json", "-i", "file:"+path)
+	cmd := exec.CommandContext(ctx, ffprobe, append([]string{"-v", "error", "-show_streams", "-show_format", "-of", "json"}, SafeInput(path)...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { api, ApiError, fromCore, type Hardware } from '@/backend/api'
+import { api, ApiError, fromCore, type Hardware, type RenderJob, type RenderRequest } from '@/backend/api'
 import { demoProject } from '@/dev/demo'
 import { applyOps, newId } from '@/model/ops'
 import { projectEnd } from '@/model/time'
@@ -27,6 +27,8 @@ interface Editor {
   future: Step[]
   saving: boolean
   core: 'checking' | 'online' | 'offline'
+  /** Whether the core has the native render engine. */
+  engine: boolean
   hardware?: Hardware
   log: LogEntry[]
   toast?: { id: number; text: string; error: boolean }
@@ -39,6 +41,7 @@ interface Editor {
   openCore: (file: string) => Promise<void>
   /** Copies the open demo project, with its media, into a project file. */
   saveToCore: (file: string, name: string) => Promise<void>
+  startRender: (request: RenderRequest) => Promise<RenderJob>
   importFiles: (files: Iterable<File>) => Promise<void>
   notify: (text: string, error?: boolean) => void
   addLog: (text: string, level?: LogEntry['level']) => void
@@ -103,17 +106,20 @@ export const useEditor = create<Editor>((set, get) => {
     else notify(errorText(e), true)
     addLog(`${label} failed: ${errorText(e)}`, 'error')
   }
+  /** Saves the waiting edit. Returns false if it could not be saved. */
   const flush = async () => {
     const { source, addLog } = get()
-    if (!pending || source.kind !== 'core') return
+    if (!pending || source.kind !== 'core') return true
     const { ops, label, timer } = pending
     clearTimeout(timer)
     pending = undefined
     try {
       await send(source.file, ops)
       addLog(`${label} (${[...new Set(ops.map((o) => o.op))].join(', ')})`)
+      return true
     } catch (e) {
       await failed(e, source.file, label)
+      return false
     } finally {
       set({ saving: !!pending })
     }
@@ -137,6 +143,7 @@ export const useEditor = create<Editor>((set, get) => {
     future: [],
     saving: false,
     core: 'checking',
+    engine: false,
     log: [],
 
     select: (selection) => set({ selection }),
@@ -198,13 +205,24 @@ export const useEditor = create<Editor>((set, get) => {
       await flush()
       get().open(fromCore(file, await api.load(file)), { kind: 'core', file })
     },
+    startRender: async (request) => {
+      const { source, addLog } = get()
+      if (source.kind !== 'core') throw new Error('save the project as a file first')
+      // The export must include edits that are still being saved.
+      if (!(await flush())) throw new Error('The last edit could not be saved, so nothing was exported. Check the timeline and try again.')
+      const job = await serial(() => api.startRender(source.file, request))
+      addLog(`Export queued: ${job.output}`)
+      return job
+    },
     saveToCore: async (file, name) => {
       const { project } = get()
-      await api.create(file, name, project.settings)
+      // The file is created last, so a failure leaves no empty project behind.
+      const offline = project.assets.find((a) => !a.url)
+      if (offline) throw new Error(`${offline.name} is offline. Import it again or remove it first.`)
+      if ((await api.projects()).some((p) => p.file.toLowerCase() === file.toLowerCase())) throw new Error(`${file} already exists. Choose another name.`)
       const ops: Operation[] = []
       for (const a of project.assets) {
-        if (!a.url) throw new Error(`${a.name} is offline. Import it again or remove it first.`)
-        const media = await (await fetch(a.url)).blob()
+        const media = await (await fetch(a.url!)).blob()
         const { path } = await api.upload(new File([media], a.name))
         ops.push({ op: 'media.import', params: { id: a.id, path } })
       }
@@ -213,6 +231,7 @@ export const useEditor = create<Editor>((set, get) => {
         for (const clip of clips) ops.push({ op: 'clip.insert', params: { trackId: id, clip } })
         ops.push({ op: 'track.update', params: { trackId: id, muted, hidden, solo, locked } })
       }
+      await api.create(file, name, project.settings)
       if (ops.length) await api.edit(file, ops, 0)
       await get().openCore(file)
     },
@@ -258,12 +277,12 @@ export const useEditor = create<Editor>((set, get) => {
 
     checkCore: async () => {
       try {
-        await api.health()
+        const { renderEngine } = await api.health()
         if (get().core !== 'online') get().addLog('Connected to the PKV core API')
-        set({ core: 'online' })
+        set({ core: 'online', engine: renderEngine })
         if (!get().hardware) set({ hardware: await api.hardware() })
       } catch {
-        set({ core: 'offline' })
+        set({ core: 'offline', engine: false })
       }
     },
   }

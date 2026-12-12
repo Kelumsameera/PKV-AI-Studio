@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"pkv-ai-studio/internal/render"
 	"pkv-ai-studio/internal/workspace"
 )
 
@@ -29,7 +30,7 @@ func TestAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := New(paths, "tok", []string{"http://127.0.0.1:5173"})
+	h := New(paths, render.NewQueue(paths), "tok", []string{"http://127.0.0.1:5173"})
 	const json = "application/json"
 	for _, tc := range []struct {
 		name, method, url, body string

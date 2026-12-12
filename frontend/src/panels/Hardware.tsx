@@ -34,7 +34,7 @@ export function HardwareTable() {
           </ul>
         </>
       )}
-      <p className="pt-2 text-dim">CPU rendering fallback: planned with the native engine, not built yet.</p>
+      <p className="pt-2 text-dim">Exports draw on the CPU and encode with the first working encoder above. If none works, they encode on the CPU.</p>
     </div>
   )
 }

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"pkv-ai-studio/internal/edit"
 	"pkv-ai-studio/internal/hardware"
 	"pkv-ai-studio/internal/project"
+	"pkv-ai-studio/internal/render"
 	"pkv-ai-studio/internal/store"
 	"pkv-ai-studio/internal/workspace"
 )
@@ -37,17 +39,19 @@ type Server struct {
 	token   string
 	origins []string
 
+	renders *render.Queue
+
 	hardwareMu sync.Mutex
 	hardware   *hardware.Report
 }
 
 // New builds the API. Every request needs the bearer token, and browser requests
 // must come from one of the listed origins.
-func New(paths *workspace.Access, token string, origins []string) http.Handler {
-	s := &Server{paths: paths, token: token, origins: origins}
+func New(paths *workspace.Access, renders *render.Queue, token string, origins []string) http.Handler {
+	s := &Server{paths: paths, renders: renders, token: token, origins: origins}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/health", s.handle(func(*http.Request) (any, error) {
-		return map[string]any{"status": "ok", "schemaVersion": project.CurrentVersion, "renderEngine": false}, nil
+	mux.HandleFunc("GET /api/health", s.handle(func(r *http.Request) (any, error) {
+		return map[string]any{"status": "ok", "schemaVersion": project.CurrentVersion, "renderEngine": render.Available(r.Context())}, nil
 	}))
 	mux.HandleFunc("GET /api/hardware", s.handle(s.detect))
 	mux.HandleFunc("GET /api/operations", s.handle(operations))
@@ -65,6 +69,26 @@ func New(paths *workspace.Access, token string, origins []string) http.Handler {
 	})))
 	mux.HandleFunc("GET /api/projects/{name}/media/{asset}", s.serveMedia)
 	mux.HandleFunc("PUT /api/uploads/{name}", s.handle(s.upload))
+	mux.HandleFunc("GET /api/projects/{name}/frame", s.serveFrame)
+	mux.HandleFunc("POST /api/projects/{name}/renders", s.handle(func(r *http.Request) (any, error) {
+		var in render.Request
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return value(renders.Start(r.PathValue("name"), in))
+	}))
+	mux.HandleFunc("GET /api/renders", s.handle(func(*http.Request) (any, error) { return renders.Jobs(), nil }))
+	mux.HandleFunc("POST /api/renders/{id}/cancel", s.handle(func(r *http.Request) (any, error) {
+		return value(renders.Cancel(r.PathValue("id")))
+	}))
+	mux.HandleFunc("GET /api/renders/{id}/file", func(w http.ResponseWriter, r *http.Request) {
+		path, err := renders.File(r.PathValue("id"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		http.ServeFile(w, r, path)
+	})
 	return s.guard(mux)
 }
 
@@ -95,24 +119,29 @@ func (s *Server) handle(f func(*http.Request) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, err := f(r)
 		if err != nil {
-			status, code := http.StatusInternalServerError, "failed"
-			var e *edit.Error
-			if errors.As(err, &e) {
-				status, code = http.StatusUnprocessableEntity, e.Code
-				switch e.Code {
-				case edit.CodeNotFound:
-					status = http.StatusNotFound
-				case edit.CodeConflict, edit.CodeRevision:
-					status = http.StatusConflict
-				}
-			} else if errors.Is(err, fs.ErrNotExist) {
-				status, code = http.StatusNotFound, edit.CodeNotFound
-			}
-			writeError(w, status, code, err.Error())
+			fail(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, v)
 	}
+}
+
+// fail answers with the HTTP status that matches an error.
+func fail(w http.ResponseWriter, err error) {
+	status, code := http.StatusInternalServerError, "failed"
+	var e *edit.Error
+	if errors.As(err, &e) {
+		status, code = http.StatusUnprocessableEntity, e.Code
+		switch e.Code {
+		case edit.CodeNotFound:
+			status = http.StatusNotFound
+		case edit.CodeConflict, edit.CodeRevision:
+			status = http.StatusConflict
+		}
+	} else if errors.Is(err, fs.ErrNotExist) {
+		status, code = http.StatusNotFound, edit.CodeNotFound
+	}
+	writeError(w, status, code, err.Error())
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
@@ -270,36 +299,48 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, file)
 }
 
+// serveFrame draws one timeline position exactly as an export would.
+func (s *Server) serveFrame(w http.ResponseWriter, r *http.Request) {
+	at, err := strconv.ParseInt(r.URL.Query().Get("atUs"), 10, 64)
+	if err != nil {
+		fail(w, invalid("atUs must be a time in microseconds"))
+		return
+	}
+	size := 0
+	if v := r.URL.Query().Get("shortSide"); v != "" {
+		if size, err = strconv.Atoi(v); err != nil {
+			fail(w, invalid("shortSide must be a number of pixels"))
+			return
+		}
+	}
+	png, err := s.renders.Frame(r.Context(), r.PathValue("name"), render.Options{ShortSide: size}, at)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(png)
+}
+
 // upload stores a browser-selected file in the workspace's media folder and
 // returns its path for media.import. Existing files are never replaced.
 func (s *Server) upload(r *http.Request) (any, error) {
 	name := r.PathValue("name")
-	if name != filepath.Base(name) || !filepath.IsLocal(name) || strings.ContainsAny(name, `<>:"|?*\/`) || strings.HasPrefix(name, ".") {
-		return nil, invalid("invalid file name %q", name)
+	if err := workspace.FileName(name); err != nil {
+		return nil, invalid("%v", err)
 	}
-	dir := filepath.Join(s.paths.Root(), mediaFolder)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, err := s.paths.Folder(mediaFolder)
+	if err != nil {
 		return nil, err
 	}
-	if err := s.paths.CheckMedia(dir); err != nil {
-		return nil, err
-	}
-	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
 	var f *os.File
-	for i := 1; ; i++ {
-		candidate := name
-		if i > 1 {
-			candidate = fmt.Sprintf("%s (%d)%s", stem, i, ext)
-		}
-		var err error
+	workspace.Numbered(name, func(candidate string) bool {
 		f, err = os.OpenFile(filepath.Join(dir, candidate), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, fs.ErrExist) || i == 1000 {
-			return nil, err
-		}
+		return errors.Is(err, fs.ErrExist)
+	})
+	if err != nil {
+		return nil, err
 	}
 	size, err := io.Copy(f, http.MaxBytesReader(nil, r.Body, maxUpload))
 	if closeErr := f.Close(); err == nil {

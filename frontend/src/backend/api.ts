@@ -37,6 +37,40 @@ export interface Outcome {
   results: { op: string; value: unknown }[]
 }
 
+/** Replaces characters Windows forbids in file names; Sinhala names are fine. */
+export const fileName = (name: string, extension = 'json') =>
+  `${name.trim().replace(/[<>:"/\\|?*\p{Cc}]/gu, '-').replace(/^\.+|[. ]+$/g, '')}.${extension}`
+
+export interface RenderRequest {
+  file: string
+  shortSide?: number
+  fps?: Rational
+  codec?: 'h264' | 'hevc'
+  encoder?: string
+  quality?: string
+  videoBitrate?: number
+  startUs?: number
+  endUs?: number
+}
+
+export interface RenderJob {
+  id: string
+  project: string
+  output: string
+  state: 'queued' | 'running' | 'verifying' | 'done' | 'failed' | 'cancelled'
+  framesDone: number
+  framesTotal: number
+  encoder?: string
+  error?: string
+  created: string
+  remainingMs?: number
+  result?: {
+    elapsedMs: number
+    note?: string
+    file: { durationUs: number; sizeBytes: number; videoCodec: string; width: number; height: number; fps: Rational; frames: number; audioCodec?: string; peakDb?: number }
+  }
+}
+
 export class ApiError extends Error {
   constructor(readonly code: string, message: string) {
     super(message)
@@ -93,6 +127,11 @@ export const api = {
   undo: (file: string) => call<CoreProject>('POST', `${at(file)}/undo`),
   redo: (file: string) => call<CoreProject>('POST', `${at(file)}/redo`),
   upload: (f: File) => call<{ path: string }>('PUT', `/uploads/${encodeURIComponent(f.name)}`, f),
+  renders: () => call<RenderJob[]>('GET', '/renders'),
+  startRender: (file: string, request: RenderRequest) => call<RenderJob>('POST', `${at(file)}/renders`, request),
+  cancelRender: (id: string) => call<RenderJob>('POST', `/renders/${encodeURIComponent(id)}/cancel`),
+  renderUrl: (id: string) => `/api/renders/${encodeURIComponent(id)}/file`,
+  frameUrl: (file: string, atUs: number, shortSide: number, revision: number) => `/api${at(file)}/frame?atUs=${Math.round(atUs)}&shortSide=${shortSide}&r=${revision}`,
   mediaUrl: (file: string, asset: string) => `/api${at(file)}/media/${encodeURIComponent(asset)}`,
 }
 

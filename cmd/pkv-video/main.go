@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -26,7 +27,7 @@ import (
 // Exit codes: 1 runtime failure, 2 incorrect usage, 3 rejected edit,
 // 4 conflict with another change to the project.
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
@@ -126,13 +127,15 @@ func (a *app) command() *cobra.Command {
 		"transition": group("transition", "List and change transitions", a.choices("transitions", project.Transitions)),
 		"keyframe":   group("keyframe", "Animate clip properties", a.properties()),
 		"script":     group("script", "Run editing scripts", a.script("validate", true), a.script("execute", false), a.scriptOperations()),
+		"export":     group("export", "Check exported files", a.exportVerify()),
+		"preview":    group("preview", "Render preview pictures", a.previewFrame()),
 		"hardware":   group("hardware", "Check hardware acceleration", a.hardwareDetect()),
 	}
 	a.addOperations(groups)
 	for _, g := range groups {
 		root.AddCommand(g)
 	}
-	root.AddCommand(a.history("undo", store.Undo), a.history("redo", store.Redo))
+	root.AddCommand(a.render(), a.history("undo", store.Undo), a.history("redo", store.Redo))
 	return root
 }
 

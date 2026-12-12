@@ -13,10 +13,11 @@ import (
 
 func connect(t *testing.T, workspace string) func(tool string, args map[string]any) (string, bool) {
 	t.Helper()
-	s, err := New(workspace, nil)
+	s, stop, err := New(workspace, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(stop)
 	ctx := context.Background()
 	serverSide, clientSide := mcp.NewInMemoryTransports()
 	if _, err := s.Connect(ctx, serverSide, nil); err != nil {

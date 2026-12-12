@@ -85,9 +85,9 @@ export function planRequest(prompt: string, project: Project): Plan {
     steps.push({ label: [intro && 'Add an opening title', outro && 'Add a closing call to action'].filter(Boolean).join(' and ').replace('and Add', 'and add'), ops })
   }
 
-  if (has('motion blur')) unavailable.push('Motion blur: needs the native render engine')
+  if (has('motion blur')) unavailable.push('Motion blur: not available yet')
   if (has('caption', 'subtitle', 'transcri')) unavailable.push('Automatic captions: need the speech recognition worker')
-  if (has('speed ramp', 'ramps')) unavailable.push('Speed ramps: need the native render engine. Constant speed works in the Speed tab')
+  if (has('speed ramp', 'ramps')) unavailable.push('Speed ramps: not available yet. Constant speed works in the Speed tab')
   if (has('sync', 'beat', 'rhythm')) unavailable.push('Beat matching: needs the audio analysis worker')
   if (!steps.length && !unavailable.length) unavailable.push('The built-in rules do not recognise this request. Try one of the examples')
   return { prompt, steps, unavailable }
