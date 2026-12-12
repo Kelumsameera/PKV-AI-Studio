@@ -1,19 +1,59 @@
 # PKV AI Studio
 
-Windows video editing application in development. See [PROJECT_STATE.md](PROJECT_STATE.md) for the current checkpoint.
+AI-native Windows video editor by PKV TECHNOLOGIES, in development. People and AI agents edit the same projects through one Go core. Rendering and export do not exist yet. See [PROJECT_STATE.md](PROJECT_STATE.md) for what works.
 
-## Local CLI
+## Run the interface
 
-Run from the repository with PowerShell. These commands put the Go build cache and sample project outside OneDrive.
+Needs Go 1.26 or later, Node.js 22 or later and FFmpeg (`ffprobe`) on PATH. Build output and packages go to `%LOCALAPPDATA%\PKV-AI-Studio`, outside OneDrive.
 
 ```powershell
-$pkvData = Join-Path $env:LOCALAPPDATA 'PKV-AI-Studio'
-New-Item -ItemType Directory -Force $pkvData | Out-Null
-$env:GOCACHE = Join-Path $pkvData 'go-cache'
-$sample = Join-Path $pkvData 'example.json'
-go run ./cmd/pkv project new 'Example' | Set-Content -Encoding ASCII $sample
-go run ./cmd/pkv project validate $sample
-go test ./...
+powershell -File scripts\setup-frontend.ps1
+go build -o "$env:LOCALAPPDATA\PKV-AI-Studio\Build\" ./cmd/...
 ```
 
-Version 1 project files can include an optional timeline with ordered tracks and clips. Clip positions use integer microseconds. The timeline contract is provisional pending the original master specification.
+Then, in two terminals:
+
+```powershell
+& "$env:LOCALAPPDATA\PKV-AI-Studio\Build\pkv-server.exe"
+```
+
+```powershell
+cd frontend; npm.cmd run dev
+```
+
+Open http://127.0.0.1:5173. The demo project also works without `pkv-server`; saved projects and hardware checks need it. Node.js is used only to build and serve the interface during development.
+
+Regenerate the demo footage and sound with `python scripts/make-demo-assets.py` (NumPy, Pillow and FFmpeg).
+
+## Command line
+
+`pkv-video` edits project files directly. Add `--json` for machine-readable output and `--help` to any command for its flags. Times are integer microseconds.
+
+```powershell
+pkv-video project create demo.json --name "Demo"
+pkv-video script operations
+pkv-video script execute demo.json edits.json
+pkv-video hardware detect
+```
+
+## MCP
+
+`pkv-mcp` is a stdio server that exposes every core operation. It opens only projects and media inside its workspace, plus folders given with `--media-dir`.
+
+```powershell
+claude mcp add pkv-ai-studio -- "$env:LOCALAPPDATA\PKV-AI-Studio\Build\pkv-mcp.exe" --workspace "$env:LOCALAPPDATA\PKV-AI-Studio\Projects"
+codex mcp add pkv-ai-studio -- "$env:LOCALAPPDATA\PKV-AI-Studio\Build\pkv-mcp.exe" --workspace "$env:LOCALAPPDATA\PKV-AI-Studio\Projects"
+```
+
+These registrations have not been tested with either client yet; the server is tested with an in-process MCP client.
+
+## Local API
+
+`pkv-server` listens on 127.0.0.1:7823 and needs the bearer token in `%LOCALAPPDATA%\PKV-AI-Studio\api-token`. The Vite proxy adds it, so the token never reaches browser code.
+
+## Checks
+
+```powershell
+go vet ./...; go test ./...
+cd frontend; npm.cmd run typecheck; npm.cmd run build
+```

@@ -1,0 +1,107 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+:root {
+  --bg: #0b0e13;
+  --panel: #111824;
+  --raised: #192231;
+  --hover: #223046;
+  --line: #243043;
+  --text: #dfe6f0;
+  --dim: #8e9cb1;
+  --faint: #7b899e;
+  --accent: #3d8bff;
+  --accent-strong: #2470e8;
+  --teal: #22c9b7;
+  --warn: #e8b04a;
+  --danger: #f0736f;
+  --lane: #0e141e;
+  --lane-alt: #101825;
+  --clip-video: #1f4577;
+  --clip-audio: #12564f;
+  --clip-text: #6b4d1f;
+  --clip-caption: #4a5468;
+  --clip-adjustment: #66384c;
+  color-scheme: dark;
+}
+
+[data-theme='light'] {
+  --bg: #dde2e9;
+  --panel: #f6f8fa;
+  --raised: #e6ebf1;
+  --hover: #d7dfe9;
+  --line: #c5ced9;
+  --text: #17202d;
+  --dim: #4d5b6e;
+  --faint: #5d6b7e;
+  --accent: #1c66d6;
+  --accent-strong: #1c66d6;
+  --teal: #0b7d71;
+  --warn: #8f5d00;
+  --danger: #b93531;
+  --lane: #eaeef3;
+  --lane-alt: #e2e7ee;
+  --clip-video: #2d66ad;
+  --clip-audio: #147468;
+  --clip-text: #8b6325;
+  --clip-caption: #5a667c;
+  --clip-adjustment: #8d4a66;
+  color-scheme: light;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-hover: var(--hover);
+  --color-line: var(--line);
+  --color-text: var(--text);
+  --color-dim: var(--dim);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-teal: var(--teal);
+  --color-warn: var(--warn);
+  --color-danger: var(--danger);
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', 'Nirmala UI', 'Iskoola Pota', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+  }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 12px/1.45 var(--font-sans);
+    user-select: none;
+  }
+  input,
+  textarea,
+  .selectable {
+    user-select: text;
+  }
+  button:not(:disabled),
+  [role='menuitem'] {
+    cursor: default;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--hover) transparent;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      transition: none !important;
+      animation: none !important;
+    }
+  }
+}
