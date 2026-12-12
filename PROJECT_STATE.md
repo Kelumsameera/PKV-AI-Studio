@@ -1,0 +1,8 @@
+# PKV AI Studio development checkpoint
+
+- **Specification pending.** The original 52-section prompt was not available in the supplied conversation or project directory. Paste or attach the complete original so it can be saved verbatim as `AGENTS.md`. `CLAUDE.md` already references it.
+- **Local baseline.** The Go CLI creates and validates version 1 project JSON. Existing project files remain readable. The optional provisional timeline adds ordered tracks and clips, integer microsecond timing, and validation for duplicate IDs and invalid intervals. Go tests, vet, build, and baseline CLI smoke checks passed.
+- **Hardware.** Intel Core i5-1135G7, Intel Iris Xe (driver 32.0.101.7092), 23.73 GiB RAM, 512 GB NVMe SSD, and about 9 GiB free on C: at the initial check.
+- **Toolchain.** Current storage check showed 8.61 GiB free on C:. MSVC, Windows SDK headers, CMake, and alternate C++ compilers were not found on PATH or in checked install locations. The FFmpeg 9.1 installation contains executables, documentation and presets. Its Quick Sync smoke test passed again. Native FFmpeg and oneVPL linking, D3D11 acceleration and zero-copy processing remain unverified. New verification output and Go cache live under `%LOCALAPPDATA%\PKV-AI-Studio`.
+- **Implementation pending.** C++20, D3D11/HLSL, native media integration, Python workers, Wails/React/TypeScript/PixiJS, SQLite, MCP, REST, and SDKs.
+- **Resume here.** Save the original specification verbatim and reconcile the timeline contract. Identify a disk-budgeted native toolchain and prebuilt FFmpeg development package, then compile and link a minimal native probe before implementing the CPU backend and C ABI.
