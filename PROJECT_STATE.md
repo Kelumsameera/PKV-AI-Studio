@@ -1,7 +1,7 @@
 # PKV AI Studio development checkpoint
 
-- **Branch:** `develop`, not pushed. Latest: "Add ready-made looks, engine-drawn thumbnails and a tested installer", then "Verify with a one-minute film, Codex and the desktop app".
-- **Last verified (2026-12-13):** `go vet`, `go test ./...` (includes a real export), `kernels-test`, frontend typecheck and build, `scripts/build.ps1`, the desktop app driven through its real window, and a 60 s 1080p film (`scripts/make-demo-project.py`).
+- **Branch:** `develop`, not pushed. Version 0.1.0-alpha.1 (see [CHANGELOG.md](CHANGELOG.md)). Latest work: render matrix, project recovery, installer rollback, release package.
+- **Last verified (2026-12-13):** `go vet`; `go test -count=1 ./...`, 53 top-level tests in 11 packages, all pass (includes real exports); `kernels-test`; frontend typecheck and build; `scripts/build.ps1` and `scripts/package.ps1`; install, upgrade, failed upgrade with a locked file, and uninstall of the packaged setup in an isolated folder; the portable ZIP unpacked and used for an export; the desktop app at 9 window sizes in both themes.
 
 ## Done
 
@@ -18,7 +18,8 @@
 - **AI assistant (`internal/assistant`):** Ollama, OpenAI-compatible services and Claude. The model answers with a JSON plan; the core checks it by dry run, gives up to three attempts, and changes nothing until the person approves. A plan is one revision, so one undo removes it. Keys are encrypted with DPAPI. Claude requests allow a server-side fallback model.
 - **Proxies (`internal/proxy`):** 540p copies of videos above 720p for playback only, one at a time, 2 GB limit.
 - **Desktop app (`cmd/pkv-studio`):** WebView2 window with the core and the built interface inside. go-webview2 is used in place of Wails, whose asset server buffers whole responses and so cannot stream long video. Loopback only, port 47823.
-- **Package:** `scripts/package.ps1` makes `PKV-AI-Studio-Setup.exe` (per user, no administrator rights, with uninstaller) and a portable ZIP, with license notices.
+- **Package:** `scripts/package.ps1` makes `PKV-AI-Studio-Setup.exe` (per user, no administrator rights, with uninstaller), a portable ZIP, `SHA256SUMS.txt`, license notices, README and changelog. Version resources on the app and the setup. Upgrades move the earlier files aside and restore them if any new file fails (tested with a locked DLL). Uninstall removes files, shortcuts, the registry entry and its temporary copy; after a second question it also deletes settings, AI keys, caches and proxies (`-remove-data` when silent), never projects.
+- **Recovery:** every save also writes `<project>.history/latest.json`. `store.Recover` restores a project that no longer reads from that copy, else from the newest readable undo step, and keeps the damaged file as `<project>.damaged-<time>`. Available as `pkv-video project recover`, MCP `project_recover`, `POST /api/projects/{name}/recover`, and a Restore button in the Welcome screen, where damaged projects are listed. Leftover temporary files of killed saves and exports older than an hour are removed. Exports stop at once when the disk lacks room for the estimated file plus 256 MB.
 
 ## Not done
 
@@ -33,6 +34,8 @@
 - WebM, AV1 and audio-only export. NVENC and AMF are tried but could not be tested here. HDR sources are untested.
 - SDKs, OpenAPI file, CI, SQLite. The installer is not signed, so Windows SmartScreen will warn.
 - Dropping files was tested with the browser's drag events, not with a hand-made drag from Explorer.
+- At 150% scaling on 1280x720 and 1366x768 screens (853x480 and 911x512 points) the panels are crowded: the left rail and the track list need scrolling, the project panel's labels wrap, and the preview is small. No control is unreachable and the page itself never scrolls. 1920x1080 at every scaling and all sizes at 100% fit.
+- Roll and slide edits.
 
 ## Decisions
 
@@ -41,7 +44,7 @@
 - Single frames are drawn by the CPU unless `renderer` is `d3d11`: starting the GPU is not worth it for one picture.
 - `frontend/src/model/ops.ts` mirrors core operations for demo projects, `frontend/src/backend/terminal.ts` mirrors their flags, and `frontend/src/model/catalog.ts` and `propLimits` in `types.ts` mirror `internal/project/looks.go`. Keep them in step with the Go code.
 - Large files live in `%LOCALAPPDATA%\PKV-AI-Studio`; `frontend/node_modules` is a junction to it.
-- Stay under the disk budget: about 4 GB was free on C:.
+- Stay under the disk budget: about 3 GB was free on C:.
 - llvm-mingw stands in for MSVC and the Windows SDK named in the specification because disk space is short. FFmpeg is the LGPL shared build.
 
 ## Measured on this PC (i5-1135G7, 1080p30, QSV)
@@ -89,6 +92,10 @@ QSV runs draw with shared D3D11 surfaces, software encoders with D3D11 and a cop
 | In-process test client | Passes in `go test ./internal/mcpserver` |
 | Codex CLI 0.172.0 | Full task through tools only: project, media, tracks, title, effect, transition, keyframes, ramp, SRT file, frame, export. The 9 s MP4 was checked separately with FFprobe: 270 frames, 1280x720, H.264 and AAC |
 | Claude Code 2.1.340 | Connected, 53 tools found. No task run: sign-in expired |
+
+## Release 0.1.0-alpha.1
+
+Files in `%LOCALAPPDATA%\PKV-AI-Studio\Release`: `PKV-AI-Studio-Setup.exe` (98.2 MB), `PKV-AI-Studio-Portable.zip` (94.9 MB), `SHA256SUMS.txt`. The ZIP's hash changes on every packaging because it stores file times. Demo project and its 60 s export: `%LOCALAPPDATA%\PKV-AI-Studio\Demo`. Not production ready: unsigned, AI providers other than Ollama untested with real services, Claude Code MCP task not run.
 
 ## Next task
 

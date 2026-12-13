@@ -4,7 +4,9 @@ AI-native Windows video editor by PKV TECHNOLOGIES, in development. People and A
 
 ## Install
 
-Run `PKV-AI-Studio-Setup.exe`, or unpack the portable ZIP and start `PKV-AI-Studio.exe`. Neither needs Node.js, Go or FFmpeg. The installer is not signed, so Windows may warn. Windows 11 already has the WebView2 runtime the window needs. Projects are kept in `%LOCALAPPDATA%\PKV-AI-Studio\Projects` and stay there when the program is uninstalled.
+Run `PKV-AI-Studio-Setup.exe`, or unpack the portable ZIP and start `PKV-AI-Studio.exe`. Neither needs Node.js, Go or FFmpeg. The installer is not signed, so Windows may warn. Windows 11 already has the WebView2 runtime the window needs. Projects are kept in `%LOCALAPPDATA%\PKV-AI-Studio\Projects` and stay there when the program is uninstalled. Uninstall from Windows Settings, Apps; it asks whether to also delete settings, AI keys, caches and proxies, and never deletes projects. Running a newer installer upgrades in place; if a file cannot be replaced, the earlier version is kept unchanged. Compare the files with `SHA256SUMS.txt` before running them. Requirements and known limitations are in [CHANGELOG.md](CHANGELOG.md).
+
+If a project no longer opens, choose Restore next to it in the Welcome screen, or run `pkv-video project recover <project>`. Every save keeps a copy in the project's `.history` folder, and the damaged file is kept beside the restored one.
 
 ## Build
 

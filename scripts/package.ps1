@@ -17,6 +17,7 @@ Copy-Item (Join-Path $build 'ui') $stage -Recurse
 foreach ($name in 'ffmpeg.exe', 'ffprobe.exe') { Copy-Item (Join-Path $deps "ffmpeg\bin\$name") $stage }
 Copy-Item (Join-Path $deps 'ffmpeg\bin\*.dll') $stage
 Copy-Item (Join-Path $deps 'ffmpeg\LICENSE.txt') (Join-Path $stage 'licenses\FFmpeg.txt')
+foreach ($name in 'README.md', 'CHANGELOG.md') { Copy-Item (Join-Path $repo $name) $stage }
 
 # Notices of everything that is compiled in.
 $notices = New-Object System.Text.StringBuilder
@@ -46,6 +47,8 @@ try {
     $syso = 'cmd\pkv-setup\rsrc_windows_amd64.syso'
     & (Join-Path $deps 'llvm-mingw\bin\x86_64-w64-mingw32-windres.exe') -O coff -I cmd\pkv-setup cmd\pkv-setup\setup.rc $syso
     if ($LASTEXITCODE -ne 0) { throw 'Compiling the installer resources failed' }
+    # Go skips writing an unchanged program, which would keep the archive appended last time.
+    if (Test-Path $setup) { Remove-Item $setup }
     & go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=$Version" -o $setup ./cmd/pkv-setup
     if ($LASTEXITCODE -ne 0) { throw 'Building the installer failed' }
 } finally { Pop-Location }
@@ -53,7 +56,14 @@ try {
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = Join-Path $Out 'PKV-AI-Studio-Portable.zip'
 if (Test-Path $zip) { Remove-Item $zip }
-[IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, 'Optimal', $false)
+# .NET Framework writes backslashes into ZIP names; the format requires '/'.
+$archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
+try {
+    Get-ChildItem $stage -Recurse -File | ForEach-Object {
+        $name = $_.FullName.Substring($stage.Length + 1).Replace('\', '/')
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $name, 'Optimal')
+    }
+} finally { $archive.Dispose() }
 # The installer reads the same archive from its own end.
 $to = [IO.File]::Open($setup, 'Append')
 $from = [IO.File]::OpenRead($zip)
