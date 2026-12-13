@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,7 +43,23 @@ func TestEditFromTheCommandLine(t *testing.T) {
 	call(t, 0, "text", "add", file, "--id", "c", "--track-id", "t", "--content", "ශ්‍රී ලංකාව", "--duration-us", "2000000")
 	call(t, 0, "look", "apply", file, "--clip-id", "c", "--look", "fade-in")
 	call(t, 3, "look", "apply", file, "--clip-id", "c", "--look", "reveal-blur") // its blur needs a video clip
+	// Regression: marker commands once crashed the CLI because markers have no clip ID.
 	call(t, 0, "marker", "add", file, "--time-us", "500000")
+}
+
+func TestRecoverFromTheCommandLine(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "p.json")
+	call(t, 0, "project", "create", file)
+	call(t, 0, "track", "add", file, "--id", "t", "--kind", "text")
+	call(t, 3, "project", "recover", file) // nothing is wrong
+	if err := os.WriteFile(file, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	call(t, 1, "project", "inspect", file)
+	if out := call(t, 0, "project", "recover", file); !strings.Contains(out, "Restored revision 1") {
+		t.Fatalf("recover printed %q", out)
+	}
+	call(t, 0, "project", "inspect", file)
 }
 
 func TestExitCodes(t *testing.T) {

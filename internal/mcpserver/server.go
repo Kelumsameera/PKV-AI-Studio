@@ -109,6 +109,14 @@ func New(dir string, mediaDirs []string) (*mcp.Server, func(), error) {
 			}
 			return value(store.Load(path))
 		})
+	add(s, &mcp.Tool{Name: "project_recover", Description: "Restore a project file that no longer reads from its last good copy. The damaged file is kept beside it under a new name."},
+		func(_ context.Context, in projectInput) (any, error) {
+			path, err := a.Project(in.Project)
+			if err != nil {
+				return nil, err
+			}
+			return value(store.Recover(path))
+		})
 	add(s, &mcp.Tool{Name: "project_list", Description: "List the project files in the workspace.", Annotations: readOnly},
 		func(context.Context, struct{}) (any, error) {
 			list, err := store.List(a.Root())

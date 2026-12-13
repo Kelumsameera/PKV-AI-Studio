@@ -85,6 +85,9 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("POST /api/projects/{name}/undo", s.handle(s.withProject(func(_ *http.Request, path string) (any, error) {
 		return value(store.Undo(path))
 	})))
+	mux.HandleFunc("POST /api/projects/{name}/recover", s.handle(s.withProject(func(_ *http.Request, path string) (any, error) {
+		return value(store.Recover(path))
+	})))
 	mux.HandleFunc("POST /api/projects/{name}/redo", s.handle(s.withProject(func(_ *http.Request, path string) (any, error) {
 		return value(store.Redo(path))
 	})))

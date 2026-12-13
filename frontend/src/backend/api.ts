@@ -29,6 +29,8 @@ export interface ProjectFile {
   name: string
   modified: string
   settings: Settings
+  /** The file no longer reads; recover restores its last good copy. */
+  damaged?: boolean
 }
 
 export interface Outcome {
@@ -182,6 +184,7 @@ export const api = {
   load: (file: string) => call<CoreProject>('GET', at(file)),
   edit: (file: string, operations: Operation[], baseRevision?: number, dryRun = false) =>
     call<Outcome>('POST', `${at(file)}/edit`, { operations: operations.map(toCore), baseRevision, dryRun }),
+  recover: (file: string) => call<{ revision: number; kept?: string }>('POST', `${at(file)}/recover`),
   undo: (file: string) => call<CoreProject>('POST', `${at(file)}/undo`),
   redo: (file: string) => call<CoreProject>('POST', `${at(file)}/redo`),
   upload: (f: File) => call<{ path: string }>('PUT', `/uploads/${encodeURIComponent(f.name)}`, f),

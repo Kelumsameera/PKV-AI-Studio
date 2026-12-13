@@ -116,7 +116,7 @@ func (a *app) command() *cobra.Command {
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "write machine-readable output")
 
 	groups := map[string]*cobra.Command{
-		"project":    group("project", "Create and inspect projects", a.projectCreate(), a.projectInspect(), a.projectValidate()),
+		"project":    group("project", "Create and inspect projects", a.projectCreate(), a.projectInspect(), a.projectValidate(), a.projectRecover()),
 		"media":      group("media", "Import and inspect source media", a.mediaInspect()),
 		"timeline":   group("timeline", "Inspect the timeline", a.timelineInspect()),
 		"settings":   group("settings", "Change output settings"),
@@ -184,6 +184,22 @@ func (a *app) projectInspect() *cobra.Command {
 					fmt.Fprintf(w, "asset %s  %s  %s  %s\n", m.ID, m.Kind, seconds(m.DurationUS), m.Path)
 				}
 				printTimeline(w, p)
+			})
+		}}
+}
+
+func (a *app) projectRecover() *cobra.Command {
+	return &cobra.Command{Use: "recover <project>", Short: "Restore a damaged project from its last good copy, keeping the damaged file", Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			r, err := store.Recover(args[0])
+			if err != nil {
+				return err
+			}
+			return a.print(c, r, func(w io.Writer) {
+				fmt.Fprintf(w, "Restored revision %d.\n", r.Revision)
+				if r.Kept != "" {
+					fmt.Fprintf(w, "The damaged file is kept as %s\n", r.Kept)
+				}
 			})
 		}}
 }

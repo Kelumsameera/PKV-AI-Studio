@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"pkv-ai-studio/internal/edit"
 	"pkv-ai-studio/internal/media"
@@ -138,5 +139,39 @@ func TestVerifyRefusesPlaylists(t *testing.T) {
 	os.WriteFile(list, []byte("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nother.ts\n#EXT-X-ENDLIST\n"), 0o600)
 	if _, err := Verify(context.Background(), list); err == nil || !strings.Contains(strings.ToLower(err.Error()), "whitelist") {
 		t.Errorf("a playlist was opened: %v", err)
+	}
+}
+
+func TestEstimateCoversPeakRate(t *testing.T) {
+	j := plan{Frames: 300, FPS: project.Rational{Num: 30, Den: 1}, VideoBitrate: 8_000_000, AudioBitrate: 192_000}
+	// 10 s at 12 Mb/s peak plus 192 kb/s is 15.24 MB, plus 16 MiB for the container.
+	if got, want := j.estimate(), uint64(15_240_000+16<<20); got != want {
+		t.Fatalf("estimate %d, want %d", got, want)
+	}
+	huge := plan{Frames: 1 << 40, FPS: project.Rational{Num: 30, Den: 1}, VideoBitrate: 50_000_000}
+	if err := room(t.TempDir(), huge); err == nil || !strings.Contains(err.Error(), "not enough disk space") {
+		t.Fatalf("room = %v", err)
+	}
+}
+
+func TestCleanPartialsKeepsFreshAndForeignFiles(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "film.mp4")
+	old := filepath.Join(dir, ".film.ABCDEFGH.partial.mp4")
+	fresh := filepath.Join(dir, ".film.IJKLMNOP.partial.mp4")
+	foreign := filepath.Join(dir, ".film.notours.partial.mp4x")
+	for _, f := range []string{old, fresh, foreign} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(old, past, past)
+	_ = os.Chtimes(foreign, past, past)
+	cleanPartials(out, ".mp4")
+	for f, want := range map[string]bool{old: false, fresh: true, foreign: true} {
+		if _, err := os.Stat(f); (err == nil) != want {
+			t.Errorf("%s exists=%v, want %v", filepath.Base(f), err == nil, want)
+		}
 	}
 }

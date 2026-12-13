@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"pkv-ai-studio/internal/disk"
 	"pkv-ai-studio/internal/edit"
 	"pkv-ai-studio/internal/media"
 	"pkv-ai-studio/internal/proc"
@@ -115,6 +116,10 @@ func Export(ctx context.Context, p project.Project, o Options, resolve Resolver,
 		}
 	}
 	if err := free(output, overwrite); err != nil {
+		return Result{}, err
+	}
+	cleanPartials(output, ext)
+	if err := room(filepath.Dir(output), job); err != nil {
 		return Result{}, err
 	}
 	if err := ready(); err != nil {
@@ -230,6 +235,47 @@ func run(ctx context.Context, job plan, report func(Progress)) (Progress, error)
 		return last, errors.New(last.Error)
 	}
 	return last, fmt.Errorf("the render engine stopped unexpectedly (%v) %s", err, strings.TrimSpace(stderr.String()))
+}
+
+// Estimate returns the bytes an export may need: the peak video rate, the
+// audio rate and room for the container.
+func (j plan) estimate() uint64 {
+	seconds := float64(j.Frames) * float64(j.FPS.Den) / float64(j.FPS.Num)
+	bits := float64(j.VideoBitrate)*1.5 + float64(j.AudioBitrate)
+	return uint64(bits*seconds/8) + 16<<20
+}
+
+// minFree is kept free beyond the export, so Windows and other programs can work.
+const minFree = 256 << 20
+
+// room fails early when the disk cannot hold the export, instead of after
+// minutes of rendering.
+func room(dir string, j plan) error {
+	free, err := disk.Free(dir)
+	if err != nil {
+		return nil // unknown: let the export try
+	}
+	if need := j.estimate() + minFree; free < need {
+		return fmt.Errorf("not enough disk space in %s: the export needs about %d MB and %d MB must stay free, but only %d MB are free",
+			dir, j.estimate()>>20, minFree>>20, free>>20)
+	}
+	return nil
+}
+
+// cleanPartials removes unfinished files that earlier exports to this name
+// left when they were killed. Files younger than an hour may still be written.
+func cleanPartials(output, ext string) {
+	base := "." + strings.TrimSuffix(filepath.Base(output), filepath.Ext(output)) + "."
+	list, _ := os.ReadDir(filepath.Dir(output))
+	for _, e := range list {
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, base) || !strings.HasSuffix(name, ".partial"+ext) || len(name) != len(base)+8+len(".partial"+ext) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > time.Hour {
+			_ = os.Remove(filepath.Join(filepath.Dir(output), name))
+		}
+	}
 }
 
 func partial(output, ext string) string {

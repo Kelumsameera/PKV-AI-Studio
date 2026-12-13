@@ -124,6 +124,7 @@ func Edit(ctx context.Context, path string, env edit.Env, req Request) (Outcome,
 		return Outcome{}, err
 	}
 	prune(path)
+	cleanTemp(path)
 	return Outcome{Revision: next.Revision, Results: results}, nil
 }
 
@@ -202,8 +203,19 @@ func save(path string, p project.Project) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(path, append(data, '\n'))
+	data = append(data, '\n')
+	if err := writeAtomic(path, data); err != nil {
+		return err
+	}
+	// A second copy lets Recover restore the latest save if the file is damaged
+	// later, for example by a sync client or a disk fault.
+	if err := os.MkdirAll(historyDir(path), 0o700); err != nil {
+		return err
+	}
+	return writeAtomic(latest(path), data)
 }
+
+func latest(path string) string { return filepath.Join(historyDir(path), "latest.json") }
 
 func writeAtomic(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")

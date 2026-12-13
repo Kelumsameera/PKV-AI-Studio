@@ -1,4 +1,4 @@
-import { Clapperboard, FilePlus2, FolderOpen, LayoutTemplate } from 'lucide-react'
+import { Clapperboard, FilePlus2, FolderOpen, LayoutTemplate, TriangleAlert } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { api, fileName, type ProjectFile, type Provider, type RenderJob } from '@/backend/api'
 import { Button, cn, Field, Modal, Note, NumberInput, Select, Switch, TextInput } from '@/components/ui'
@@ -70,6 +70,16 @@ function RecentProjects() {
       setError(errorText(e))
     }
   }
+  const restore = async (file: string) => {
+    try {
+      const r = await api.recover(file)
+      await useEditor.getState().openCore(file)
+      close()
+      useEditor.getState().notify(`Restored ${file} to revision ${r.revision}.${r.kept ? ` The damaged file is kept as ${r.kept.split(/[\\/]/).pop()}.` : ''}`)
+    } catch (e) {
+      setError(errorText(e))
+    }
+  }
   if (core !== 'online') return <Note>Saved projects appear here when the PKV core is running. The demo project works without it.</Note>
   if (error) return <Note tone="warn">{error}</Note>
   if (!items) return <p className="text-dim">Loading projects</p>
@@ -78,11 +88,19 @@ function RecentProjects() {
     <ul className="max-h-64 overflow-y-auto">
       {items.map((p) => (
         <li key={p.file}>
+          {p.damaged ? (
+            <div className="flex items-center gap-3 border-b border-line px-1 py-2">
+              <TriangleAlert className="size-4 shrink-0 text-warn" />
+              <span className="min-w-0 flex-1"><span className="block truncate">{p.name}</span><span className="block truncate text-[11px] text-dim">This file is damaged. Restore it from its last good save; the damaged file is kept.</span></span>
+              <Button variant="outline" onClick={() => void restore(p.file)}>Restore</Button>
+            </div>
+          ) : (
           <button type="button" onClick={() => void open(p.file)} className="flex w-full items-center gap-3 border-b border-line px-1 py-2 text-left hover:bg-raised">
             <FolderOpen className="size-4 text-accent" />
             <span className="min-w-0 flex-1"><span className="block truncate">{p.name}</span><span className="block truncate text-[11px] text-dim">{p.file}</span></span>
             <span className="text-[11px] text-dim">{p.settings.width}×{p.settings.height}<br />{new Date(p.modified).toLocaleDateString()}</span>
           </button>
+          )}
         </li>
       ))}
     </ul>
