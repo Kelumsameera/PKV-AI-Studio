@@ -1,12 +1,12 @@
 import { AlignCenter, AlignLeft, AlignRight, Diamond, RotateCcw, X } from 'lucide-react'
 import { memo, useState, type ReactNode } from 'react'
 import { Button, cn, IconButton, NumberInput, Select, Slider } from '@/components/ui'
-import { ANIMATIONS, effectAmount, effectName, EFFECTS, RAMPS, TRANSITIONS } from '@/model/catalog'
+import { effectAmount, effectName, EFFECTS, LOOKS, RAMPS, TRANSITIONS } from '@/model/catalog'
 import { endOf, findClip, fpsLabel, propAt, speedOf, timecode, toRational } from '@/model/time'
 import { defaults, type Clip, type MaskShape, type NumericProp, type TextStyle, type TrackKind } from '@/model/types'
 import { KeyframeEditor, RampEditor } from '@/panels/Curves'
 import { Mixer } from '@/panels/Mixer'
-import { applyAnimation, applyTransition, freezeAtPlayhead, onSound, toggleEffect } from '@/state/commands'
+import { applyLook, applyTransition, freezeAtPlayhead, onSound, toggleEffect } from '@/state/commands'
 import { useEditor } from '@/state/editor'
 import { transport, useTransport } from '@/state/transport'
 import { openDialog, useUi } from '@/state/ui'
@@ -243,7 +243,7 @@ function AnimationSection({ clip }: { clip: Clip }) {
         </Section>
       )}
       <Section title="Camera moves">
-        <div className="grid grid-cols-2 gap-1.5">{ANIMATIONS.map((a) => <Button key={a.id} variant="outline" onClick={() => void applyAnimation(a)}>{a.name}</Button>)}</div>
+        <div className="grid grid-cols-2 gap-1.5">{LOOKS.filter((l) => !l.effects && !l.props && l.group !== 'Flash').map((l) => <Button key={l.id} variant="outline" onClick={() => applyLook(l)}>{l.name}</Button>)}</div>
       </Section>
       <Section title="Keyframes">
         <KeyframeEditor key={clip.id} clip={clip} update={(keys, label, merge) => update(clip, { keys }, label, merge)} />

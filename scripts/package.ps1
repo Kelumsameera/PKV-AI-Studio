@@ -33,7 +33,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Listing the Go modules failed' }
     Add-Notice 'Go' (& go env GOROOT)
     foreach ($m in $modules) { if ($m) { $name, $dir = $m -split '\|', 2; Add-Notice $name $dir } }
-    $packages = & npm.cmd ls --prefix frontend --omit=dev --all --parseable 2>$null | Select-Object -Skip 1 | Sort-Object -Unique
+    # npm complains about leftovers on stderr and still lists the packages.
+    $ErrorActionPreference = 'Continue'
+    $packages = & cmd.exe /c 'npm.cmd ls --prefix frontend --omit=dev --all --parseable 2>nul' | Where-Object { $_ -match 'node_modules' } | Sort-Object -Unique
+    $ErrorActionPreference = 'Stop'
+    if (-not $packages) { throw 'Listing the interface packages failed' }
     foreach ($p in $packages) { Add-Notice ($p -replace '^.*node_modules\\', '') $p }
     Add-Notice 'LLVM runtime libraries' (Join-Path $deps 'llvm-mingw')
 

@@ -1,6 +1,6 @@
 // Operations on the in-browser project. Core operation names and parameters match
 // internal/edit in Go; the Go core remains the authority for saved projects.
-import { effectAmount, EFFECTS, RAMPS, TRANSITIONS } from './catalog'
+import { effectAmount, EFFECTS, lookKeys, LOOKS, RAMPS, TRANSITIONS } from './catalog'
 import { defaults, type Asset, type Clip, type Keyframe, type NumericProp, type Project, type Rational, type Track } from './types'
 import { cutAt, endOf, findClip, propAt, snapFrame, sourceSpan, sourceTime, speedOf } from './time'
 
@@ -104,6 +104,17 @@ const handlers: Record<string, (p: Project, v: Params) => void> = {
     const t = track(p, trackId, false)
     if (v.duckUnder && !t.audio?.duckDb && v.duckDb === undefined) v.duckDb = 12
     t.audio = { ...t.audio, ...v }
+  },
+  'look.apply': (p, v) => {
+    const { track: t, clip } = clipRef(p, v.clipId)
+    const look = LOOKS.find((l) => l.id === v.look) ?? fail(`unknown look "${v.look}"`)
+    const moves = ['x', 'y', 'scale', 'rotation', 'opacity'].some((k) => k in (look.keys ?? {}))
+    if (t.kind === 'audio') fail('a look needs a clip with a picture')
+    if ((look.effects || look.props) && t.kind !== 'video' && t.kind !== 'adjustment') fail(`${look.name} uses effects, which need a video or adjustment clip`)
+    if (moves && t.kind === 'adjustment') fail(`${look.name} moves the picture, which needs a video or text clip`)
+    clip.effects = [...new Set([...(clip.effects ?? []), ...(look.effects ?? [])])]
+    clip.props = { ...clip.props, ...look.props }
+    clip.keys = { ...clip.keys, ...lookKeys(look, clip.durationUs) }
   },
   'marker.add': (p, v) => void (p.markers = [...(p.markers ?? []), { id: v.id || newId('marker'), timeUs: v.timeUs, label: v.label }].sort((a, b) => a.timeUs - b.timeUs)),
   'marker.delete': (p, v) => void (p.markers = v.markerIds?.length ? p.markers?.filter((m) => !v.markerIds.includes(m.id)) : []),

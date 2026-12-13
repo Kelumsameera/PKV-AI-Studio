@@ -28,6 +28,9 @@ func (a *app) addOperations(groups map[string]*cobra.Command) {
 		if d.Name == "captions.import" {
 			continue // reads a file instead
 		}
+		if groups[groupName] == nil {
+			groups[groupName] = group(groupName, "Edit "+groupName+"s")
+		}
 		groups[groupName].AddCommand(a.operation(d, verb))
 	}
 }

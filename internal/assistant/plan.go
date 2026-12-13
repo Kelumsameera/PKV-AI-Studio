@@ -267,6 +267,14 @@ Operations (? marks optional parameters):
 	}
 	list("\nEffects: ", project.Effects)
 	list("Transitions: ", project.Transitions)
+	b.WriteString("Looks for look.apply, the easiest way to grade, animate, open or close a clip: ")
+	for i, l := range project.Presets {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "%s (%s)", l.ID, strings.ToLower(l.Group))
+	}
+	b.WriteString("\n")
 	b.WriteString("Speed ramps: ")
 	for i, r := range project.Ramps {
 		if i > 0 {

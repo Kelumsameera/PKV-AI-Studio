@@ -2,6 +2,7 @@ package edit
 
 import (
 	"cmp"
+	"maps"
 	"math"
 	"path/filepath"
 	"slices"
@@ -60,7 +61,13 @@ type markerBeatsParams struct {
 	Every  int    `json:"every,omitempty" jsonschema:"mark every n-th beat, such as 4 for each bar; every beat when omitted"`
 }
 
+type lookApplyParams struct {
+	ClipID string `json:"clipId" jsonschema:"clip on a video, text or adjustment track"`
+	Look   string `json:"look" jsonschema:"ID of a look from the catalog"`
+}
+
 func init() {
+	define("look.apply", "Apply a ready-made look: effects, color and keyframes that stay editable.", lookApply)
 	define("clip.shift", "Move several clips by the same amount, keeping their tracks and distances.", clipShift)
 	define("clip.group", "Group clips so they are selected and moved together.", func(s *state, p clipGroupParams) (any, error) {
 		if len(p.ClipIDs) < 2 {
@@ -113,6 +120,46 @@ func init() {
 		return nil, nil
 	})
 	define("marker.beats", "Find the beat in a music clip and mark it on the timeline.", markerBeats)
+}
+
+func lookApply(s *state, p lookApplyParams) (any, error) {
+	track, clip, err := s.editableClip(p.ClipID)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(project.Presets, func(l project.Preset) bool { return l.ID == p.Look })
+	if i < 0 {
+		return nil, fail(CodeInvalid, "unknown look %q", p.Look)
+	}
+	look := project.Presets[i]
+	video, adjustment := track.Kind == project.TrackVideo, track.Kind == project.TrackAdjustment
+	switch {
+	case track.Kind == project.TrackAudio:
+		return nil, fail(CodeInvalid, "a look needs a clip with a picture")
+	case len(look.Effects)+len(look.Props) > 0 && !video && !adjustment:
+		return nil, fail(CodeInvalid, "%s uses effects, which need a video or adjustment clip", look.Name)
+	}
+	if adjustment {
+		for _, name := range []string{"x", "y", "scale", "rotation", "opacity"} {
+			if look.Keys[name] != nil {
+				return nil, fail(CodeInvalid, "%s moves the picture, which needs a video or text clip", look.Name)
+			}
+		}
+	}
+	for _, e := range look.Effects {
+		if !slices.Contains(clip.Effects, e) {
+			clip.Effects = append(clip.Effects, e)
+		}
+	}
+	if clip.Props == nil {
+		clip.Props = map[string]float64{}
+	}
+	maps.Copy(clip.Props, look.Props)
+	if clip.Keys == nil {
+		clip.Keys = map[string][]project.Keyframe{}
+	}
+	maps.Copy(clip.Keys, look.KeysFor(clip.DurationUS))
+	return clip, nil
 }
 
 func (s *state) addMarkers(m ...project.Marker) {

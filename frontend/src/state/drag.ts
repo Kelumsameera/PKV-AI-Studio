@@ -1,7 +1,7 @@
 // Drag and drop from the library to the timeline.
 import type { DragEvent } from 'react'
-import { EFFECTS, FILTERS, type TextPreset } from '@/model/catalog'
-import { addAsset, addText, applyFilter, applyTransition, toggleEffect } from './commands'
+import { EFFECTS, FILTERS, type Look, type TextPreset } from '@/model/catalog'
+import { addAsset, addText, applyFilter, applyLook, applyTransition, toggleEffect } from './commands'
 import { useEditor } from './editor'
 
 export type Payload =
@@ -9,6 +9,7 @@ export type Payload =
   | { type: 'text'; preset: TextPreset }
   | { type: 'transition'; id: string }
   | { type: 'effect'; item: (typeof EFFECTS)[number] }
+  | { type: 'look'; item: Look }
   | { type: 'filter'; item: (typeof FILTERS)[number] }
 
 let current: Payload | undefined
@@ -34,5 +35,6 @@ export async function dropOnTimeline(atUs: number, trackId?: string, clipId?: st
   select([clipId])
   if (payload.type === 'transition') return applyTransition(payload.id, clipId)
   if (payload.type === 'effect') return toggleEffect(payload.item.id, payload.item.name)
+  if (payload.type === 'look') return applyLook(payload.item)
   return applyFilter(payload.item)
 }

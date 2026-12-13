@@ -1,5 +1,5 @@
 // User commands shared by menus, buttons, shortcuts and context menus.
-import { ANIMATIONS, COLOR_PROPS, FILTERS, presetClip, transitionName, type TextPreset } from '@/model/catalog'
+import { COLOR_PROPS, FILTERS, presetClip, transitionName, type Look, type TextPreset } from '@/model/catalog'
 import { newId } from '@/model/ops'
 import { endOf, findClip, fit } from '@/model/time'
 import type { Clip, Operation, Project, Track, TrackKind } from '@/model/types'
@@ -172,8 +172,10 @@ export const applyFilter = (f: (typeof FILTERS)[number]) =>
     props: { ...Object.fromEntries(COLOR_PROPS.map((k) => [k, 0])), ...f.props },
   }))
 
-export const applyAnimation = (a: (typeof ANIMATIONS)[number]) =>
-  update(need((_, t) => t.kind !== 'audio' && t.kind !== 'adjustment', 'Select a video or text clip first'), a.name, (c) => ({ keys: { ...c.keys, ...a.keys(c.durationUs) } }))
+export const applyLook = (look: Look) => {
+  const found = need((_, t) => t.kind !== 'audio', 'Select a video or text clip first')
+  if (found.length) void editor().run(found.map(({ clip }) => ({ op: 'look.apply', params: { clipId: clip.id, look: look.id } })), look.name)
+}
 
 export async function pickFiles() {
   const input = document.createElement('input')

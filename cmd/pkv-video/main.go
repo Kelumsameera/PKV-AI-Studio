@@ -125,6 +125,9 @@ func (a *app) command() *cobra.Command {
 		"text":       group("text", "Add titles"),
 		"effect":     group("effect", "List and change effects", a.choices("effects", project.Effects)),
 		"transition": group("transition", "List and change transitions", a.choices("transitions", project.Transitions)),
+		"look":       group("look", "List and apply ready-made looks", a.looks()),
+		"marker":     group("marker", "Mark places and beats on the timeline"),
+		"ramp":       group("ramp", "List speed ramps for clip speed", a.ramps()),
 		"captions":   group("captions", "Import and export subtitles", a.captionsImport(), a.captionsExport()),
 		"keyframe":   group("keyframe", "Animate clip properties", a.properties()),
 		"script":     group("script", "Run editing scripts", a.script("validate", true), a.script("execute", false), a.scriptOperations()),
@@ -228,12 +231,32 @@ func printTimeline(w io.Writer, p project.Project) {
 	}
 }
 
+func (a *app) looks() *cobra.Command {
+	var list []project.Choice
+	for _, l := range project.Presets {
+		list = append(list, l.Choice)
+	}
+	return a.choices("looks", list)
+}
+
+func (a *app) ramps() *cobra.Command {
+	return &cobra.Command{Use: "list", Short: "List the available speed ramps", Args: cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			return a.print(c, project.Ramps, func(w io.Writer) {
+				for _, r := range project.Ramps {
+					points, _ := json.Marshal(r.Points)
+					fmt.Fprintf(w, "%-11s %-20s %s\n", r.ID, r.Name, points)
+				}
+			})
+		}}
+}
+
 func (a *app) choices(what string, list []project.Choice) *cobra.Command {
 	return &cobra.Command{Use: "list", Short: "List the available " + what, Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			return a.print(c, list, func(w io.Writer) {
 				for _, e := range list {
-					fmt.Fprintf(w, "%-11s %s\n", e.ID, e.Name)
+					fmt.Fprintf(w, "%-14s %s\n", e.ID, e.Name)
 				}
 			})
 		}}

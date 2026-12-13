@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"path/filepath"
 	"testing"
 
 	"pkv-ai-studio/internal/edit"
@@ -45,5 +47,24 @@ func TestTrackAudioAndMarkers(t *testing.T) {
 	commit(t, path, op("track.delete", `{"trackId":"voice"}`), op("track.audio", `{"trackId":"v","lowDb":0,"duckDb":0}`), op("marker.delete", `{}`))
 	if p, _ = Load(path); p.Timeline.Tracks[0].Audio != nil || len(p.Timeline.Markers) != 0 {
 		t.Errorf("got %+v", p.Timeline)
+	}
+}
+
+// Every look must be valid on clips of any length.
+func TestLooksAreValid(t *testing.T) {
+	for _, us := range []int64{40_000, 900_000, 10_000_000} {
+		for _, look := range project.Presets {
+			p := project.New("looks")
+			p.Assets = []project.Asset{{ID: "a", Kind: project.KindVideo, Path: "a.mp4", DurationUS: 20_000_000, Width: 640, Height: 360}}
+			p.Timeline.Tracks = []project.Track{{ID: "v", Kind: project.TrackVideo, Clips: []project.Clip{{ID: "c", AssetID: "a", DurationUS: us}}}}
+			file := filepath.Join(t.TempDir(), "p.json")
+			if err := Create(file, p); err != nil {
+				t.Fatal(err)
+			}
+			params, _ := json.Marshal(map[string]string{"clipId": "c", "look": look.ID})
+			if _, err := Edit(t.Context(), file, edit.Env{}, Request{Operations: []edit.Operation{{Op: "look.apply", Params: params}}}); err != nil {
+				t.Errorf("%s on %d us: %v", look.ID, us, err)
+			}
+		}
 	}
 }

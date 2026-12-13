@@ -114,9 +114,9 @@ func New(dir string, mediaDirs []string) (*mcp.Server, func(), error) {
 			list, err := store.List(a.Root())
 			return map[string]any{"projects": list}, err
 		})
-	add(s, &mcp.Tool{Name: "catalog_list", Description: "List every effect, transition, speed ramp and numeric clip property with its limits.", Annotations: readOnly},
+	add(s, &mcp.Tool{Name: "catalog_list", Description: "List every effect, ready-made look, transition, speed ramp and numeric clip property with its limits.", Annotations: readOnly},
 		func(context.Context, struct{}) (any, error) {
-			return map[string]any{"effects": project.Effects, "transitions": project.Transitions, "ramps": project.Ramps, "properties": project.Properties}, nil
+			return map[string]any{"effects": project.Effects, "looks": project.Presets, "transitions": project.Transitions, "ramps": project.Ramps, "properties": project.Properties}, nil
 		})
 	add(s, &mcp.Tool{Name: "captions_export", Description: "Return a project's captions as SRT or WebVTT text.", Annotations: readOnly},
 		func(_ context.Context, in captionsInput) (any, error) {

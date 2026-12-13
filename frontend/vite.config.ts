@@ -25,6 +25,8 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    // The list of looks lives with the Go core.
+    fs: { allow: ['.', '../internal/project'] },
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:7823',

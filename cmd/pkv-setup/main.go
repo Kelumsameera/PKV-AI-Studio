@@ -153,19 +153,14 @@ func uninstallFrom(self, dir string, silent bool) error {
 		}
 		return proc.Quiet(exec.Command(other, args...)).Start()
 	}
-	for began := time.Now(); ; time.Sleep(100 * time.Millisecond) { // until the first copy has ended
-		err := os.Remove(filepath.Join(dir, uninstall))
-		if err == nil || errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		if time.Since(began) > 10*time.Second {
-			return err
-		}
+	// The first copy has to end before its file can go.
+	if err := patiently(func() error { return os.Remove(filepath.Join(dir, uninstall)) }); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	folders := map[string]bool{}
 	for _, name := range readList(dir) {
 		if filepath.IsLocal(name) {
-			os.Remove(filepath.Join(dir, name))
+			_ = patiently(func() error { return os.Remove(filepath.Join(dir, name)) })
 			for d := filepath.Dir(name); d != "."; d = filepath.Dir(d) {
 				folders[d] = true
 			}
@@ -203,14 +198,18 @@ func readList(dir string) []string {
 
 // closed fails while the installed program runs, before any file is touched.
 func closed(dir string) error {
-	f, err := os.OpenFile(filepath.Join(dir, program), os.O_RDWR, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	var err error
+	for range 10 {
+		var f *os.File
+		if f, err = os.OpenFile(filepath.Join(dir, program), os.O_RDWR, 0); err == nil {
+			return f.Close()
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
-	if err != nil {
-		return errors.New("Close PKV AI Studio first, then try again.")
-	}
-	return f.Close()
+	return errors.New("Close PKV AI Studio first, then try again.")
 }
 
 func extract(f *zip.File, to string) error {
@@ -263,11 +262,15 @@ func copyFile(from, to string) error {
 	return write(in, to)
 }
 
+// write replaces a file in one step, so a failed upgrade never leaves half a program.
+// Virus scanners briefly lock files they have just seen, hence the retries.
 func write(in io.Reader, to string) error {
 	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 		return err
 	}
-	out, err := os.Create(to)
+	part := to + ".new"
+	defer os.Remove(part)
+	out, err := os.Create(part)
 	if err != nil {
 		return err
 	}
@@ -275,7 +278,19 @@ func write(in io.Reader, to string) error {
 		out.Close()
 		return err
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return patiently(func() error { return os.Rename(part, to) })
+}
+
+func patiently(do func() error) error {
+	for began := time.Now(); ; time.Sleep(200 * time.Millisecond) {
+		err := do()
+		if err == nil || errors.Is(err, os.ErrNotExist) || time.Since(began) > 15*time.Second {
+			return err
+		}
+	}
 }
 
 func links() []string {
@@ -290,7 +305,7 @@ func links() []string {
 
 func shortcut(link, target, dir string) error {
 	// Paths travel in the environment, so nothing in them is read as code.
-	cmd := proc.Quiet(exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+	cmd := proc.Quiet(exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command",
 		"$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:PKV_LINK);$s.TargetPath=$env:PKV_TARGET;$s.WorkingDirectory=$env:PKV_DIR;$s.Save()"))
 	cmd.Env = append(os.Environ(), "PKV_LINK="+link, "PKV_TARGET="+target, "PKV_DIR="+dir)
 	if out, err := cmd.CombinedOutput(); err != nil {

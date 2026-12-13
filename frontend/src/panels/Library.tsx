@@ -5,10 +5,10 @@ import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type Reac
 import { api } from '@/backend/api'
 import { Button, cn, ContextMenu, IconButton, Note, TextInput } from '@/components/ui'
 import { TEMPLATES } from '@/dev/demo'
-import { EFFECTS, FILTERS, MOTION_PRESETS, STICKERS, TEXT_PRESETS, TRANSITIONS, type TextPreset } from '@/model/catalog'
+import { EFFECTS, FILTERS, LOOKS, MOTION_PRESETS, STICKERS, TEXT_PRESETS, TRANSITIONS, type TextPreset } from '@/model/catalog'
 import { endOf, shortTime } from '@/model/time'
 import type { Asset } from '@/model/types'
-import { addAsset, addCaption, addText, applyFilter, applyTransition, importCaptions, pickFiles, toggleEffect } from '@/state/commands'
+import { addAsset, addCaption, addText, applyFilter, applyLook, applyTransition, importCaptions, pickFiles, toggleEffect } from '@/state/commands'
 import { draggable } from '@/state/drag'
 import { useEditor } from '@/state/editor'
 import { transport } from '@/state/transport'
@@ -86,8 +86,10 @@ function Content({ tab, query }: { tab: LibraryTab; query: string }) {
       return <CaptionList />
     case 'effects':
       return (
-        <Scroll hint="Click to toggle on the selected clip, or drag onto a clip.">
-          <Grouped items={match(EFFECTS)} render={(e) => <Effect key={e.id} item={e} />} />
+        <Scroll hint="Click to use on the selected clip, or drag onto a clip. Everything stays editable in the inspector.">
+          <Grouped items={[...match(LOOKS), ...match(EFFECTS).map((e) => ({ ...e, group: `Single effects: ${e.group.toLowerCase()}`, single: e }))]} render={(i) => ('single' in i
+            ? <Effect key={`effect-${i.id}`} item={i.single} />
+            : <Tile key={i.id} label={i.name} onClick={() => applyLook(i)} {...draggable({ type: 'look', item: i })}><Picture name={`look-${i.id}`} /></Tile>)} />
         </Scroll>
       )
     case 'transitions':
@@ -95,7 +97,7 @@ function Content({ tab, query }: { tab: LibraryTab; query: string }) {
         <Scroll hint="A transition plays at the start of a clip.">
           <Grouped items={match(TRANSITIONS)} render={(t) => (
             <Tile key={t.id} label={t.name} onClick={() => void applyTransition(t.id)} {...draggable({ type: 'transition', id: t.id })}>
-              <TransitionIcon type={t.id} />
+              <Picture name={`transition-${t.id}`} />
             </Tile>
           )} />
         </Scroll>
@@ -105,7 +107,7 @@ function Content({ tab, query }: { tab: LibraryTab; query: string }) {
         <Scroll hint="Filters set ordinary color adjustments, so you can fine-tune them afterwards.">
           <Grid>{match(FILTERS).map((f) => (
             <Tile key={f.id} label={f.name} onClick={() => void applyFilter(f)} {...draggable({ type: 'filter', item: f })}>
-              <div className="size-full bg-[linear-gradient(170deg,#2c4c8c_10%,#f59a5b_55%,#1f3a35_56%,#0d2030)]" style={{ filter: cssFilter(f.props) }} />
+              <Picture name={`filter-${f.id}`} />
             </Tile>
           ))}</Grid>
         </Scroll>
@@ -133,8 +135,8 @@ const sticker = (s: string): TextPreset => ({
   id: s, name: `Sticker ${s}`,
   text: { content: s, size: 18, weight: 400, color: '#ffffff', align: 'center', letterSpacing: 0, background: false, animation: 'none' },
 })
-const cssFilter = (p: (typeof FILTERS)[number]['props']) =>
-  `saturate(${1 + (p.saturation ?? 0) / 100}) contrast(${1 + (p.contrast ?? 0) / 100}) brightness(${1 + ((p.exposure ?? 0) + (p.shadows ?? 0) / 3) / 100}) sepia(${Math.max(0, p.temperature ?? 0) / 140}) hue-rotate(${Math.min(0, p.temperature ?? 0) / 4}deg)`
+/** Drawn by the render engine with scripts/make-thumbnails.mjs, so it shows the real result. */
+const Picture = ({ name }: { name: string }) => <img src={`/looks/${name}.jpg`} alt="" loading="lazy" draggable={false} className="size-full object-cover" />
 
 const Scroll = ({ children, hint }: { children: ReactNode; hint?: string }) => (
   <div className="min-h-0 flex-1 overflow-y-auto p-2">
@@ -167,54 +169,9 @@ function Effect({ item }: { item: (typeof EFFECTS)[number] }) {
   const active = useEditor((s) => s.selection.length > 0 && s.project.tracks.some((t) => t.clips.some((c) => c.id === s.selection[0] && c.effects?.includes(item.id))))
   return (
     <Tile label={item.name} active={active} onClick={() => void toggleEffect(item.id, item.name)} {...draggable({ type: 'effect', item })}>
-      <EffectSwatch id={item.id} />
+      <Picture name={`effect-${item.id}`} />
     </Tile>
   )
-}
-
-const EFFECT_STYLE: Record<string, React.CSSProperties> = {
-  blur: { filter: 'blur(3px)' },
-  vignette: { boxShadow: 'inset 0 0 22px 8px #000' },
-  glow: { filter: 'brightness(1.35) saturate(1.2)' },
-  leak: { backgroundImage: 'radial-gradient(circle at 80% 0,#ffae4d,transparent 60%),linear-gradient(170deg,#2c4c8c,#1f3a35)' },
-  flicker: { opacity: 0.6 },
-  mono: { filter: 'grayscale(1)' },
-  sepia: { filter: 'sepia(.9)' },
-  mirror: { transform: 'scaleX(-1)' },
-  letterbox: { borderBlock: '9px solid #000' },
-  shake: { transform: 'rotate(-3deg) scale(1.15)' },
-  handheld: { transform: 'rotate(2deg) scale(1.1) translate(3px,2px)' },
-  sharpen: { filter: 'contrast(1.5) saturate(1.2)' },
-  flare: { backgroundImage: 'radial-gradient(circle at 30% 25%,#fffbe8 0 4px,#ffb873aa 12px,transparent 45px),radial-gradient(circle at 66% 70%,#8fd0b455 0 9px,transparent 10px),linear-gradient(170deg,#2c4c8c,#f59a5b 58%,#1f3a35)' },
-  rgb: { backgroundImage: 'radial-gradient(circle at 64% 38%,#f00a 0 7px,transparent 8px),radial-gradient(circle at 72% 38%,#00fa 0 7px,transparent 8px),linear-gradient(170deg,#2c4c8c 10%,#f59a5b 58%,#1f3a35 59%)' },
-}
-const EffectSwatch = ({ id }: { id: string }) => {
-  const extra = { grain: 'repeating-conic-gradient(#0005 0 25%,transparent 0 50%) 0 0/3px 3px,', pixelate: 'repeating-conic-gradient(#fff3 0 25%,transparent 0 50%) 0 0/16px 16px,' }[id] ?? ''
-  return <span className="size-full" style={{ background: `${extra}radial-gradient(circle at 68% 38%,#ffe9c9 0 7px,transparent 8px),linear-gradient(170deg,#2c4c8c 10%,#f59a5b 58%,#1f3a35 59%,#0d2030)`, ...EFFECT_STYLE[id] }} />
-}
-
-/** A is the outgoing clip, B the incoming one. */
-function TransitionIcon({ type }: { type: string }) {
-  const a = 'var(--clip-video)'
-  const b = 'var(--teal)'
-  const bg: Record<string, string> = {
-    'dissolve': `linear-gradient(90deg,${a} 15%,${b} 85%)`,
-    'fade-black': `linear-gradient(90deg,${a},#000 50%,${b})`,
-    'fade-white': `linear-gradient(90deg,${a},#fff 38% 62%,${b})`,
-    'blur': `radial-gradient(circle at 35% 50%,${b},transparent 45%),radial-gradient(circle at 70% 45%,${b},transparent 40%),${a}`,
-    'zoom-out': `linear-gradient(${a},${a}) center/45% 45% no-repeat,${b}`,
-    'spin': `conic-gradient(from 20deg,${a} 25%,${b} 25% 50%,${a} 50% 75%,${b} 75%)`,
-    'flash': `linear-gradient(90deg,${a},#fff 50%,${b})`,
-    'burn': `linear-gradient(90deg,${a},#ff9a3d 42%,#ffd9a0 50%,#ff5a2a 60%,${b})`,
-    'wipe': `linear-gradient(90deg,${b} 50%,${a} 50%)`,
-    'iris': `radial-gradient(circle,${b} 0 18px,${a} 19px)`,
-    'shutter': `repeating-linear-gradient(180deg,${b} 0 5px,${a} 5px 10px)`,
-    'slide': `linear-gradient(90deg,${a} 62%,#0008 62% 65%,${b} 65%)`,
-    'push': `linear-gradient(90deg,${a} 49%,#fff 49% 51%,${b} 51%)`,
-    'whip': `repeating-linear-gradient(90deg,${a} 0 9px,${b} 9px 12px,${a} 12px 15px,${b} 15px 26px)`,
-    'zoom': `linear-gradient(${b},${b}) center/50% 50% no-repeat,${a}`,
-  }
-  return <span className="size-full" style={{ background: bg[type] }} />
 }
 
 const TextGrid = ({ items }: { items: TextPreset[] }) =>

@@ -1,5 +1,6 @@
 // Everything listed here is rendered by the browser preview compositor.
-import type { Clip, FxProp, Keys, Props, RampPoint, TextStyle } from './types'
+import presets from '../../../internal/project/presets.json'
+import type { Clip, FxProp, Keyframe, Keys, NumericProp, Props, RampPoint, TextStyle } from './types'
 
 export const TRANSITIONS = [
   { id: 'dissolve', name: 'Cross dissolve', group: 'Basic' },
@@ -107,24 +108,29 @@ export const MOTION_PRESETS: TextPreset[] = [
 
 export const STICKERS = ['→', '★', '♥', '✓', '✦', '☀', '✈', '⚑', '●', '▲', '◆', '✚', '♫', '☂', '❄', '∞']
 
-/** Camera moves write ordinary keyframes, so they stay editable. */
-export const ANIMATIONS: { id: string; name: string; keys: (durationUs: number) => Keys }[] = [
-  { id: 'push', name: 'Push in', keys: (d) => ({ scale: [{ atUs: 0, value: 100 }, { atUs: d, value: 116 }] }) },
-  { id: 'pull', name: 'Pull out', keys: (d) => ({ scale: [{ atUs: 0, value: 116 }, { atUs: d, value: 100 }] }) },
-  { id: 'pan', name: 'Pan right', keys: (d) => ({ scale: [{ atUs: 0, value: 114 }], x: [{ atUs: 0, value: 6 }, { atUs: d, value: -6 }] }) },
-  { id: 'tilt', name: 'Tilt up', keys: (d) => ({ scale: [{ atUs: 0, value: 114 }], y: [{ atUs: 0, value: -6 }, { atUs: d, value: 6 }] }) },
-  {
-    id: 'fade', name: 'Fade in and out',
-    keys: (d) => ({ opacity: [{ atUs: 0, value: 0 }, { atUs: d * 0.2, value: 100 }, { atUs: d * 0.8, value: 100 }, { atUs: d, value: 0 }] }),
-  },
-  {
-    id: 'settle', name: 'Settle',
-    keys: (d) => ({
-      rotation: [{ atUs: 0, value: -7 }, { atUs: Math.min(d, 1.2e6), value: 0 }],
-      scale: [{ atUs: 0, value: 130 }, { atUs: Math.min(d, 1.2e6), value: 100 }],
-    }),
-  },
-]
+interface LookKey { at?: number; sec?: number; value: number; ease?: Keyframe['ease'] }
+export interface Look {
+  id: string
+  name: string
+  group: string
+  effects?: string[]
+  props?: Partial<Props>
+  keys?: Partial<Record<NumericProp, LookKey[]>>
+}
+/** The core reads the same file, so both always agree. */
+export const LOOKS = presets as Look[]
+
+/** Places a look's keyframes on a clip, as the core does. */
+export const lookKeys = (look: Look, durationUs: number) =>
+  Object.fromEntries(Object.entries(look.keys ?? {}).map(([name, keys]) => {
+    const out: Keyframe[] = []
+    for (const k of keys) {
+      const sec = k.sec === undefined ? undefined : Math.trunc(k.sec * 1e6)
+      const atUs = sec === undefined ? Math.trunc((k.at ?? 0) * durationUs) : Math.min(Math.max(sec < 0 ? sec + durationUs : sec, 0), durationUs)
+      if (!out.length || atUs > out[out.length - 1].atUs) out.push({ atUs, value: k.value, ...(k.ease && { ease: k.ease }) })
+    }
+    return [name, out]
+  })) as Keys
 
 export const transitionName = (id: string) => TRANSITIONS.find((t) => t.id === id)?.name ?? id
 export const effectName = (id: string) => EFFECTS.find((t) => t.id === id)?.name ?? id
