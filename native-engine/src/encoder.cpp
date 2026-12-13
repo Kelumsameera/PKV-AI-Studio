@@ -134,7 +134,9 @@ void Encoder::open_video(const std::string &name, AVBufferRef *device) {
     av_opt_set(c->priv_data, "allow_skip_frames", "0", 0);
   }
   // Its AVX code crashes in this Windows build of FFmpeg, also in ffmpeg.exe.
-  if (name == "libkvazaar") av_opt_set(c->priv_data, "kvazaar-params", "cpuid=0,preset=ultrafast", 0);
+  // A closed GOP makes every keyframe an IDR: with open GOPs a seek just before
+  // a keyframe lands on the keyframe instead of the requested frame.
+  if (name == "libkvazaar") av_opt_set(c->priv_data, "kvazaar-params", "cpuid=0,preset=ultrafast,open-gop=0", 0);
   if (name.ends_with("_mf")) av_opt_set(c->priv_data, "hw_encoding", "0", 0);
   if (device) share_surfaces(c.get(), device);
   check(avcodec_open2(c.get(), codec, nullptr), name);

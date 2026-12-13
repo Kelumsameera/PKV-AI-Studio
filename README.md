@@ -46,6 +46,14 @@ Remake the demo footage with `python scripts/make-demo-assets.py` (NumPy, Pillow
 
 Press Ctrl+K and choose a provider under Tools, AI providers: Ollama on this computer, Claude, or any OpenAI-compatible service. The model proposes a plan; nothing changes until you approve it, and one undo takes it back. With a cloud provider, the timeline and your request are sent to that service; media files are not.
 
+The panel has three modes:
+
+- **Quick Edit** needs no model. Fixed rules turn requests such as "add a vignette to the first clip" or "slow motion on all clips" into edits at once, and list the parts of the request they could not do.
+- **AI Smart Edit** sends the model a short outline of the project and only the operations the request seems to need.
+- **AI Cinematic Director** first measures cuts, motion, brightness and loudness in the footage, then offers the model every operation.
+
+Each provider can set its own context size, answer length and time limit under Limits. With Ollama the model is loaded when the panel opens, and the plan shows load, reading and writing times.
+
 ## Command line
 
 `pkv-video` edits project files directly. Add `--json` for machine-readable output and `--help` to any command for its flags. Times are integer microseconds.

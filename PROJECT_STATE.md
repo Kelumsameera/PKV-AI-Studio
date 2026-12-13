@@ -29,7 +29,7 @@
 - Strong film grain loses detail in H.264 at the present bit rates (25 dB PSNR against the drawn frame, 37 dB for ordinary frames).
 - Sound of sped-up and ramped clips is on average 12 to 21 ms early; at normal speed the error is below 1 ms and in slow motion below 8 ms on average.
 - Smart and incremental rendering, render cache. Intel Iris Xe is the only GPU tested; a real device loss was not tested.
-- Software HEVC is slow (about 5 fps at 1080p): the AVX code of kvazaar crashes in this FFmpeg build, so it is turned off.
+- Software HEVC is slow (about 4 fps at 1080p, 1 fps at 4K): the AVX code of kvazaar crashes in this FFmpeg build, so it is turned off.
 - WebM, AV1 and audio-only export. NVENC and AMF are tried but could not be tested here. HDR sources are untested.
 - SDKs, OpenAPI file, CI, SQLite. The installer is not signed, so Windows SmartScreen will warn.
 - Dropping files was tested with the browser's drag events, not with a hand-made drag from Explorer.
@@ -67,6 +67,20 @@ Playback of a 4K HEVC proxy: 121 frames in 4 s, none dropped. Making that proxy 
   before 290 s and 7970 tokens (whole project JSON and every operation);
   after 122 s, 3164 tokens in, 51 out, 8 operations offered, 1 attempt (reading the prompt 100 s, 5.0 tokens/s).
   Applied as one revision; undo restored the timeline (same clip counts and JSON length, 8211). Quick Edit makes the same plan in milliseconds, no model.
+
+### Render matrix (2026-12-13)
+
+"Island Journey", 0 to 4 s (120 frames: 3 video layers, adjustment layer, English title and captions, 3 audio tracks), and a 1080x1920 copy. Every file checked by the export check and FFprobe: right size, 30/1, 120 frames, yuv420p, AAC 48 kHz stereo, 4.000 s. PSNR: frame 60 against the PNG the engine draws for 2 s, before encoding.
+
+| Size | H.264 QSV | H.264 OpenH264 | HEVC QSV | HEVC kvazaar |
+| --- | --- | --- | --- | --- |
+| 1280x720 | 2.3 s, 40.0 dB | 2.5 s, 39.3 dB | 2.6 s, 39.9 dB | 14.9 s, 39.3 dB |
+| 1920x1080 | 3.6 s, 41.1 dB | 4.1 s, 40.5 dB | 4.2 s, 41.1 dB | 32.5 s, 40.6 dB |
+| 2560x1440 | 4.7 s, 41.8 dB | 6.5 s, 41.2 dB | 5.2 s, 41.7 dB | 58.6 s, 41.2 dB |
+| 3840x2160 | 8.6 s, 42.7 dB | 12.2 s, 42.2 dB | 10.2 s, 42.6 dB | 123.8 s, 42.2 dB |
+| 1080x1920 | 3.7 s, 45.4 dB | 3.8 s, 43.1 dB | 3.7 s, 45.3 dB | 18.8 s, 44.3 dB |
+
+QSV runs draw with shared D3D11 surfaces, software encoders with D3D11 and a copy. HEVC files are 30 to 60% smaller than H.264 at the same setting. Found and fixed: kvazaar wrote open GOPs, so a seek just before its second keyframe (2.13 s) skipped to the keyframe; it now writes closed GOPs. The Sinhala title (ශ්‍රී ලංකාව) shapes correctly in portrait. Landscape footage in a portrait project is letterboxed; there is no automatic reframing.
 
 ## MCP clients
 
