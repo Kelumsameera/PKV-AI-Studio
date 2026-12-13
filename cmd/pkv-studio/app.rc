@@ -1,8 +1,8 @@
 1 ICON "icon.ico"
 1 24 "app.manifest"
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION 0,1,0,1
+PRODUCTVERSION 0,1,0,1
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -10,9 +10,10 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "PKV TECHNOLOGIES"
       VALUE "FileDescription", "PKV AI Studio"
-      VALUE "FileVersion", "0.1.0"
+      VALUE "FileVersion", "0.1.0-alpha.1"
+      VALUE "LegalCopyright", "Copyright (C) 2026 PKV TECHNOLOGIES"
       VALUE "ProductName", "PKV AI Studio"
-      VALUE "ProductVersion", "0.1.0"
+      VALUE "ProductVersion", "0.1.0-alpha.1"
     END
   END
   BLOCK "VarFileInfo"

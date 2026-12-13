@@ -34,20 +34,23 @@ const (
 	uninstKey = `Software\Microsoft\Windows\CurrentVersion\Uninstall\PKV-AI-Studio`
 )
 
-var version = "0.1.0"
+// version is set by scripts\package.ps1.
+var version = "0.1.0-alpha.1"
 
 func main() {
 	silent := flag.Bool("silent", false, "ask nothing and show nothing")
 	remove := flag.Bool("uninstall", false, "remove the installed program; projects and settings stay")
+	removeData := flag.Bool("remove-data", false, "with -uninstall: also delete settings, AI keys, caches and proxies (never projects)")
 	dir := flag.String("dir", filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "PKV-AI-Studio"), "installation folder")
 	flag.Parse()
 	self, err := os.Executable()
 	if err == nil && strings.EqualFold(filepath.Base(self), uninstall) {
 		*remove, *dir = true, filepath.Dir(self)
 	}
+	cleanUninstallCopies(self)
 	if err == nil {
 		if *remove {
-			err = uninstallFrom(self, *dir, *silent)
+			err = uninstallFrom(self, *dir, *silent, *removeData)
 		} else {
 			err = install(self, *dir, *silent)
 		}
@@ -57,8 +60,37 @@ func main() {
 			box(err.Error(), windows.MB_ICONERROR)
 		}
 		fmt.Fprintln(os.Stderr, "error:", err)
+		removeOwnCopy(self)
 		os.Exit(1)
 	}
+	removeOwnCopy(self)
+}
+
+const copyPrefix = "pkv-uninstall-"
+
+// cleanUninstallCopies removes temporary uninstaller copies that earlier runs
+// could not delete. A copy that still runs is locked and stays.
+func cleanUninstallCopies(self string) {
+	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), copyPrefix+"*"))
+	for _, d := range dirs {
+		if !strings.EqualFold(d, filepath.Dir(self)) {
+			_ = os.RemoveAll(d)
+		}
+	}
+}
+
+// removeOwnCopy deletes this program's folder after it exits, when this run
+// is the temporary copy that uninstalls. A program cannot delete its own file.
+func removeOwnCopy(self string) {
+	dir := filepath.Dir(self)
+	if !strings.HasPrefix(strings.ToLower(filepath.Base(dir)), copyPrefix) || !strings.EqualFold(filepath.Dir(dir), filepath.Clean(os.TempDir())) {
+		return
+	}
+	// cmd.exe does not read Go's argument quoting, so the line is given as is.
+	// The folder comes from os.MkdirTemp and cannot contain quotes.
+	cmd := proc.Quiet(exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")))
+	cmd.SysProcAttr.CmdLine = `cmd.exe /c ping -n 3 127.0.0.1 >nul & rmdir /s /q "` + dir + `"`
+	_ = cmd.Start()
 }
 
 func install(self, dir string, silent bool) error {
@@ -83,35 +115,30 @@ func install(self, dir string, silent bool) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	var list []string
-	for _, f := range files.File {
-		if f.FileInfo().IsDir() {
-			continue
+	list, err := replace(dir, old, func(put func(name string, write func(to string) error) error) error {
+		for _, f := range files.File {
+			if f.FileInfo().IsDir() {
+				continue
+			}
+			name := filepath.FromSlash(strings.ReplaceAll(f.Name, `\`, "/"))
+			if !filepath.IsLocal(name) {
+				return fmt.Errorf("The installer contains an unsafe path: %s", f.Name)
+			}
+			if err := put(name, func(to string) error { return extract(f, to) }); err != nil {
+				return err
+			}
 		}
-		name := filepath.FromSlash(strings.ReplaceAll(f.Name, `\`, "/"))
-		if !filepath.IsLocal(name) {
-			return fmt.Errorf("The installer contains an unsafe path: %s", f.Name)
-		}
-		if err := extract(f, filepath.Join(dir, name)); err != nil {
-			return fmt.Errorf("%s could not be written: %w", name, err)
-		}
-		list = append(list, name)
-	}
-	if err := copyProgram(self, filepath.Join(dir, uninstall)); err != nil {
+		return put(uninstall, func(to string) error { return copyProgram(self, to) })
+	})
+	if err != nil {
 		return err
 	}
-	list = append(list, uninstall)
 	data, err := json.Marshal(list)
 	if err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(dir, listFile), data, 0o644); err != nil {
 		return err
-	}
-	for _, name := range old { // files of an earlier version that are gone now
-		if !slices.Contains(list, name) && filepath.IsLocal(name) {
-			os.Remove(filepath.Join(dir, name))
-		}
 	}
 	for _, link := range links() {
 		if err := shortcut(link, filepath.Join(dir, program), dir); err != nil {
@@ -127,7 +154,7 @@ func install(self, dir string, silent bool) error {
 	return nil
 }
 
-func uninstallFrom(self, dir string, silent bool) error {
+func uninstallFrom(self, dir string, silent, removeData bool) error {
 	if readList(dir) == nil {
 		return fmt.Errorf("PKV AI Studio is not installed in %s.", dir)
 	}
@@ -139,7 +166,7 @@ func uninstallFrom(self, dir string, silent bool) error {
 			return err
 		}
 		// A running program cannot delete itself, so a temporary copy does the work.
-		temp, err := os.MkdirTemp("", "pkv-uninstall-")
+		temp, err := os.MkdirTemp("", copyPrefix)
 		if err != nil {
 			return err
 		}
@@ -150,6 +177,12 @@ func uninstallFrom(self, dir string, silent bool) error {
 		args := []string{"-uninstall", "-dir", dir}
 		if silent {
 			args = append(args, "-silent")
+		}
+		if !silent && box("Also delete PKV AI Studio's settings, AI provider keys, caches and proxy files?\n\nYour projects are kept either way.", windows.MB_YESNO|windows.MB_ICONQUESTION|windows.MB_DEFBUTTON2) == 6 {
+			removeData = true
+		}
+		if removeData {
+			args = append(args, "-remove-data")
 		}
 		return proc.Quiet(exec.Command(other, args...)).Start()
 	}
@@ -181,10 +214,14 @@ func uninstallFrom(self, dir string, silent bool) error {
 	if err := registry.DeleteKey(registry.CURRENT_USER, uninstKey); err != nil && !errors.Is(err, registry.ErrNotExist) {
 		return err
 	}
+	var dataErr error
+	if removeData {
+		dataErr = deleteData(filepath.Join(os.Getenv("LOCALAPPDATA"), "PKV-AI-Studio"))
+	}
 	if !silent {
 		box("PKV AI Studio was removed. Your projects are still in "+filepath.Join(os.Getenv("LOCALAPPDATA"), "PKV-AI-Studio", "Projects")+".", windows.MB_ICONINFORMATION)
 	}
-	return nil
+	return dataErr
 }
 
 func readList(dir string) []string {

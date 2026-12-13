@@ -1,6 +1,6 @@
 # Makes the installer and the portable ZIP from a finished build (scripts\build.ps1).
 # Compatible with Windows PowerShell 5.1.
-param([string]$Out = (Join-Path $env:LOCALAPPDATA 'PKV-AI-Studio\Release'))
+param([string]$Out = (Join-Path $env:LOCALAPPDATA 'PKV-AI-Studio\Release'), [string]$Version = '0.1.0-alpha.1')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $root = Join-Path $env:LOCALAPPDATA 'PKV-AI-Studio'
@@ -44,8 +44,9 @@ try {
     [IO.File]::WriteAllText((Join-Path $stage 'licenses\third-party.txt'), $notices.ToString(), (New-Object Text.UTF8Encoding $false))
     $setup = Join-Path $Out 'PKV-AI-Studio-Setup.exe'
     $syso = 'cmd\pkv-setup\rsrc_windows_amd64.syso'
-    Copy-Item cmd\pkv-studio\rsrc_windows_amd64.syso $syso
-    & go build -trimpath -ldflags '-s -w -H windowsgui' -o $setup ./cmd/pkv-setup
+    & (Join-Path $deps 'llvm-mingw\bin\x86_64-w64-mingw32-windres.exe') -O coff -I cmd\pkv-setup cmd\pkv-setup\setup.rc $syso
+    if ($LASTEXITCODE -ne 0) { throw 'Compiling the installer resources failed' }
+    & go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=$Version" -o $setup ./cmd/pkv-setup
     if ($LASTEXITCODE -ne 0) { throw 'Building the installer failed' }
 } finally { Pop-Location }
 
@@ -58,4 +59,6 @@ $to = [IO.File]::Open($setup, 'Append')
 $from = [IO.File]::OpenRead($zip)
 try { $from.CopyTo($to) } finally { $from.Dispose(); $to.Dispose() }
 Remove-Item $stage -Recurse -Force
+$sums = Get-ChildItem $Out -File | Where-Object { $_.Extension -in '.exe', '.zip' } | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
+[IO.File]::WriteAllLines((Join-Path $Out 'SHA256SUMS.txt'), [string[]]$sums)
 Get-ChildItem $Out -File | ForEach-Object { '{0}  {1:N1} MB' -f $_.FullName, ($_.Length / 1MB) }
