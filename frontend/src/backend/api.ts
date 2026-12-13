@@ -89,7 +89,12 @@ export interface Provider {
   needsKey: boolean
   hasKey: boolean
   local: boolean
+  contextTokens?: number
+  maxTokens?: number
+  timeoutSeconds?: number
 }
+export type AiMode = 'quick' | 'smart' | 'director'
+export interface Warmth { ready: boolean; loadMs?: number; sizeBytes?: number; gpuBytes?: number }
 
 export interface AiPlan {
   id: string
@@ -100,12 +105,15 @@ export interface AiPlan {
   summary: string
   steps: { label: string; operations: Operation[] }[]
   unavailable: string[]
-  usage: { input: number; output: number }
+  mode: AiMode
+  usage: { input: number; output: number; loadMs?: number; promptMs?: number; generateMs?: number; firstTokenMs?: number; contextTokens?: number }
+  offered: number
+  contextChars: number
   attempts: number
   elapsedMs: number
 }
 export interface AiEvent {
-  type: 'attempt' | 'text' | 'plan' | 'error'
+  type: 'stage' | 'attempt' | 'text' | 'plan' | 'error'
   text?: string
   attempt?: number
   plan?: AiPlan
@@ -183,12 +191,13 @@ export const api = {
   renderUrl: (id: string) => `/api/renders/${encodeURIComponent(id)}/file`,
   frameUrl: (file: string, atUs: number, shortSide: number, revision: number) => `/api${at(file)}/frame?atUs=${Math.round(atUs)}&shortSide=${shortSide}&r=${revision}`,
   providers: () => call<Provider[]>('GET', '/assistant/providers'),
-  configureProvider: (id: string, change: { endpoint?: string; model?: string; key?: string }) => call<Provider>('PUT', `/assistant/providers/${id}`, change),
+  configureProvider: (id: string, change: { endpoint?: string; model?: string; key?: string; limits?: { contextTokens?: number; maxTokens?: number; timeoutSeconds?: number } }) => call<Provider>('PUT', `/assistant/providers/${id}`, change),
+  warm: (id: string) => call<Warmth>('POST', `/assistant/providers/${id}/warm`),
   models: (id: string) => call<string[] | null>('GET', `/assistant/providers/${id}/models`),
   aiHistory: (file: string) => call<AiEntry[]>('GET', `${at(file)}/assistant/history`),
   applyPlan: (file: string, id: string) => call<Outcome>('POST', `${at(file)}/assistant/plans/${id}/apply`),
   /** Streams a model's work on a plan. Aborting stops the model. */
-  plan: async (file: string, ask: { provider: string; prompt: string; selection: string[]; playheadUs: number }, onEvent: (e: AiEvent) => void, signal: AbortSignal) => {
+  plan: async (file: string, ask: { provider: string; prompt: string; selection: string[]; playheadUs: number; mode: AiMode }, onEvent: (e: AiEvent) => void, signal: AbortSignal) => {
     const res = await fetch(`/api${at(file)}/assistant/plans`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ask), signal })
     if (!res.ok || !res.body) throw new ApiError('failed', (await res.json().catch(() => null))?.error?.message ?? 'the PKV core is not running')
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()

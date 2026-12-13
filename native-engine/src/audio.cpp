@@ -19,7 +19,10 @@ int64_t to_us(int64_t sample) { return mul_div(sample, 1'000'000, sample_rate); 
 class Mixer::Source {
 public:
   Source(const Clip &c, int64_t source_us) : decoder_(c.asset->path, AVMEDIA_TYPE_AUDIO), start_(source_us) {
-    if (source_us > 0) decoder_.seek(source_us);
+    // Slowing down spreads sounds over the filter's 2048-sample windows, ahead of the
+    // picture. Reading a little earlier puts them back on it.
+    if (c.speed.num < c.speed.den) start_ += std::llround((c.speed.value() - 1) * 1024 * 1e6 / sample_rate);
+    if (start_ > 0) decoder_.seek(start_);
     if (c.speed.num != c.speed.den) build_tempo(c.speed.value());
   }
 

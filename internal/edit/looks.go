@@ -32,6 +32,7 @@ type textAddParams struct {
 	DurationUS *int64   `json:"durationUs,omitempty" jsonschema:"duration in microseconds; 4 seconds when omitted"`
 	Size       *float64 `json:"size,omitempty" jsonschema:"size in percent of the frame height"`
 	Weight     *int     `json:"weight,omitempty" jsonschema:"font weight from 100 to 900"`
+	Spacing    *float64 `json:"letterSpacing,omitempty" jsonschema:"space between letters in em, such as 0.3 for a cinematic title"`
 	Color      string   `json:"color,omitempty" jsonschema:"color as #rrggbb"`
 	Align      string   `json:"align,omitempty" jsonschema:"left, center or right"`
 	Background bool     `json:"background,omitempty" jsonschema:"draw a dark box behind the text"`
@@ -238,6 +239,9 @@ func textAdd(s *state, p textAddParams) (any, error) {
 	}
 	if p.Size != nil {
 		text.Size = *p.Size
+	}
+	if p.Spacing != nil {
+		text.LetterSpacing = *p.Spacing
 	}
 	if p.Weight != nil {
 		text.Weight = *p.Weight

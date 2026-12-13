@@ -37,6 +37,29 @@ type Provider struct {
 	HasKey   bool   `json:"hasKey"`
 	// Local means the project never leaves this computer.
 	Local bool `json:"local"`
+	Limits
+}
+
+// Limits bound one request. Zero means the default.
+type Limits struct {
+	// ContextTokens is the context window a local model gets; by default it fits the prompt.
+	ContextTokens int `json:"contextTokens,omitempty"`
+	// MaxTokens caps the length of one answer (default 2048 locally, 32000 for Claude).
+	MaxTokens int `json:"maxTokens,omitempty"`
+	// TimeoutSeconds ends a plan that takes longer (default 900).
+	TimeoutSeconds int `json:"timeoutSeconds,omitempty"`
+}
+
+func (l Limits) check() error {
+	switch {
+	case l.ContextTokens != 0 && (l.ContextTokens < 2048 || l.ContextTokens > 131072):
+		return invalid("the context must be between 2048 and 131072 tokens")
+	case l.MaxTokens != 0 && (l.MaxTokens < 256 || l.MaxTokens > 64000):
+		return invalid("the answer limit must be between 256 and 64000 tokens")
+	case l.TimeoutSeconds != 0 && (l.TimeoutSeconds < 30 || l.TimeoutSeconds > 3600):
+		return invalid("the time limit must be between 30 and 3600 seconds")
+	}
+	return nil
 }
 
 type settings struct {
@@ -44,6 +67,7 @@ type settings struct {
 	Model    string `json:"model,omitempty"`
 	// Key is encrypted for the current Windows user.
 	Key []byte `json:"key,omitempty"`
+	Limits
 }
 
 type kind struct {
@@ -51,24 +75,30 @@ type kind struct {
 	needsKey                   bool
 	chat                       func(context.Context, connection, string, []message, func(string)) (string, Usage, error)
 	models                     func(context.Context, connection) ([]string, error)
+	warm                       func(context.Context, connection) (Warmth, error)
 }
 
 var order = []string{"ollama", "claude", "openai"}
 
 var kinds = map[string]kind{
-	"ollama": {name: "Ollama", endpoint: "http://127.0.0.1:11434", chat: ollamaChat, models: ollamaModels},
+	"ollama": {name: "Ollama", endpoint: "http://127.0.0.1:11434", chat: ollamaChat, models: ollamaModels, warm: ollamaWarm},
 	"claude": {name: "Claude", model: "claude-opus-5-5", env: "ANTHROPIC_API_KEY", needsKey: true, chat: claudeChat, models: claudeModels},
 	"openai": {name: "OpenAI or compatible", endpoint: "https://api.openai.com/v1", env: "OPENAI_API_KEY", chat: openaiChat, models: openaiModels},
 }
 
 // connection is everything a provider needs for one call.
-type connection struct{ endpoint, model, key string }
+type connection struct {
+	endpoint, model, key string
+	Limits
+	timeout time.Duration
+}
 
 // Change updates a provider. Nil fields stay as they are; an empty key removes the stored one.
 type Change struct {
 	Endpoint *string `json:"endpoint"`
 	Model    *string `json:"model"`
 	Key      *string `json:"key"`
+	Limits   *Limits `json:"limits"`
 }
 
 type Service struct {
@@ -109,7 +139,7 @@ func isLocal(endpoint string) bool {
 
 func describe(id string, c settings) Provider {
 	k := kinds[id]
-	p := Provider{ID: id, Name: k.name, Endpoint: c.Endpoint, Model: c.Model, NeedsKey: k.needsKey}
+	p := Provider{ID: id, Name: k.name, Endpoint: c.Endpoint, Model: c.Model, NeedsKey: k.needsKey, Limits: c.Limits}
 	if p.Endpoint == "" {
 		p.Endpoint = k.endpoint
 	}
@@ -175,6 +205,12 @@ func (s *Service) Configure(id string, change Change) (Provider, error) {
 		}
 		c.Endpoint = endpoint
 	}
+	if change.Limits != nil {
+		if err := change.Limits.check(); err != nil {
+			return Provider{}, err
+		}
+		c.Limits = *change.Limits
+	}
 	if change.Model != nil {
 		c.Model = strings.TrimSpace(*change.Model)
 	}
@@ -211,7 +247,10 @@ func (s *Service) connect(id string) (kind, connection, error) {
 	if err != nil {
 		return k, connection{}, fmt.Errorf("read the saved key: %w", err)
 	}
-	c := connection{p.Endpoint, p.Model, string(key)}
+	c := connection{endpoint: p.Endpoint, model: p.Model, key: string(key), Limits: p.Limits, timeout: 15 * time.Minute}
+	if p.TimeoutSeconds > 0 {
+		c.timeout = time.Duration(p.TimeoutSeconds) * time.Second
+	}
 	if c.key == "" {
 		c.key = envKey(k, p.Endpoint)
 	}
@@ -219,6 +258,20 @@ func (s *Service) connect(id string) (kind, connection, error) {
 		return k, c, invalid("%s needs an API key. Add it in AI provider settings", k.name)
 	}
 	return k, c, nil
+}
+
+// Warm loads a local model ahead of the first request and reports where it runs.
+func (s *Service) Warm(ctx context.Context, id string) (Warmth, error) {
+	k, c, err := s.connect(id)
+	if err != nil {
+		return Warmth{}, err
+	}
+	if c.model == "" || k.warm == nil {
+		return Warmth{Ready: c.model != ""}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	return k.warm(ctx, c)
 }
 
 // Models lists the models the provider offers. It also tests the connection.

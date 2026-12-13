@@ -27,6 +27,18 @@ interface Saved {
   /** Replaces the paused preview with the frame the engine draws. */
   exactStills: boolean
   proxies: boolean
+  /** Library items as kind:id, such as look:dream. */
+  favorites: string[]
+  recent: string[]
+  /** Presets saved from a clip by the user. */
+  myLooks: UserLook[]
+}
+
+export interface UserLook {
+  id: string
+  name: string
+  effects: string[]
+  props: Record<string, number>
 }
 
 interface Ui extends Saved {
@@ -58,6 +70,9 @@ const initial: Saved = {
   ripple: false,
   exactStills: true,
   proxies: true,
+  favorites: [],
+  recent: [],
+  myLooks: [],
 }
 const keys = Object.keys(initial) as (keyof Saved)[]
 
@@ -108,3 +123,9 @@ useUi.subscribe((s, before) => {
     }
   }
 })
+
+export const toggleFavorite = (key: string) =>
+  useUi.setState((s) => ({ favorites: s.favorites.includes(key) ? s.favorites.filter((k) => k !== key) : [...s.favorites, key] }))
+
+/** Remembers the last twelve library items used. */
+export const markUsed = (key: string) => useUi.setState((s) => ({ recent: [key, ...s.recent.filter((k) => k !== key)].slice(0, 12) }))

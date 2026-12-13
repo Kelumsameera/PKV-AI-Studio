@@ -18,6 +18,14 @@ const maxRationalTerm = 1_000_000_000
 
 func (r Rational) String() string { return fmt.Sprintf("%d/%d", r.Num, r.Den) }
 
+// Float is the value for display; timing math stays in integers.
+func (r Rational) Float() float64 {
+	if r.Den == 0 {
+		return 0
+	}
+	return float64(r.Num) / float64(r.Den)
+}
+
 // within reports whether r is well formed and lo <= r <= hi.
 func (r Rational) within(lo, hi int64) bool {
 	return r.Num > 0 && r.Den > 0 && r.Num <= maxRationalTerm && r.Den <= maxRationalTerm &&

@@ -143,6 +143,22 @@ export const defaults: Props = {
 
 export type NumericProp = Exclude<keyof Props, 'mask'>
 
+/** The range the core accepts for a property; mirrors internal/project/looks.go. */
+export function propLimits(prop: NumericProp): [number, number] {
+  if (prop.startsWith('fx')) return [0, 300]
+  switch (prop) {
+    case 'x': case 'y': return [-1000, 1000]
+    case 'scale': return [0, 2000]
+    case 'rotation': return [-36000, 36000]
+    case 'volume': return [0, 400]
+    case 'hue': return [-180, 180]
+    case 'fadeInUs': case 'fadeOutUs': return [0, Number.MAX_SAFE_INTEGER]
+    case 'exposure': case 'brightness': case 'contrast': case 'saturation': case 'temperature': case 'tint':
+    case 'whites': case 'blacks': case 'highlights': case 'shadows': return [-100, 100]
+    default: return [0, 100]
+  }
+}
+
 /** Keyframe times are relative to the clip start. */
 export interface Keyframe {
   atUs: number

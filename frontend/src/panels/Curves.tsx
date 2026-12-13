@@ -1,9 +1,9 @@
 import { ChevronLeft, ChevronRight, ClipboardPaste, Copy, Trash2 } from 'lucide-react'
 import { useRef, useState, type PointerEvent } from 'react'
 import { Button, IconButton, Select } from '@/components/ui'
-import { CURVES } from '@/model/catalog'
+import { CURVES, propName } from '@/model/catalog'
 import { bezierOf, propAt } from '@/model/time'
-import type { Clip, Keyframe, Keys, NumericProp, RampPoint } from '@/model/types'
+import { propLimits, type Clip, type Keyframe, type Keys, type NumericProp, type RampPoint } from '@/model/types'
 import { useEditor } from '@/state/editor'
 import { transport, useTransport } from '@/state/transport'
 
@@ -129,7 +129,7 @@ function Graph({ clip, prop, names, onProp, update }: { clip: Clip; prop: Numeri
   const change = (i: number, next: Partial<Keyframe>, label: string, merge?: string) => write(keys.map((k, n) => (n === i ? { ...k, ...next } : k)), label, merge)
   const drag = useDrag((px, py, i) => {
     const time = Math.round(clamp((px / W) * clip.durationUs, (keys[i - 1]?.atUs ?? -1000) + 1000, (keys[i + 1]?.atUs ?? clip.durationUs + 1000) - 1000))
-    const value = clamp(low + (1 - (py - PAD) / (H - PAD * 2)) * (high - low), low, high)
+    const value = clamp(clamp(low + (1 - (py - PAD) / (H - PAD * 2)) * (high - low), low, high), ...propLimits(prop))
     change(i, { atUs: time, value: Math.round(value * 10) / 10 }, 'Move keyframe', `drag-${i}`)
   })
   const go = (i: number) => {
@@ -153,20 +153,20 @@ function Graph({ clip, prop, names, onProp, update }: { clip: Clip; prop: Numeri
   return (
     <div className="space-y-1.5">
       <div className="flex items-center gap-0.5">
-        <Select label="Animated property" className="min-w-0 flex-1" value={prop} onChange={(v) => onProp(v as NumericProp)} options={names.map((n) => ({ value: n, label: n }))} />
+        <Select label="Animated property" className="min-w-0 flex-1" value={prop} onChange={(v) => onProp(v as NumericProp)} options={names.map((n) => ({ value: n, label: propName(n) }))} />
         <IconButton size="small" label="Previous keyframe" onClick={() => step(-1)}><ChevronLeft /></IconButton>
         <IconButton size="small" label="Next keyframe" onClick={() => step(1)}><ChevronRight /></IconButton>
         <IconButton size="small" label="Copy all keyframes" onClick={() => { copied = clip.keys; refresh((n) => n + 1) }}><Copy /></IconButton>
         <PasteButton />
         <IconButton size="small" label="Delete this keyframe" onClick={remove}><Trash2 /></IconButton>
       </div>
-      <svg ref={drag.svg} viewBox={`0 0 ${W} ${H}`} className={frame} role="group" aria-label={`${prop} curve`} {...drag.handlers}
+      <svg ref={drag.svg} viewBox={`0 0 ${W} ${H}`} className={frame} role="group" aria-label={`${propName(prop)} curve`} {...drag.handlers}
         onPointerUp={() => { drag.handlers.onPointerUp(); held.current = undefined; refresh((n) => n + 1) }}>
         <path d={path((u) => clamp(y(propAt(clip, prop, u * clip.durationUs)), -40, H + 40))} fill="none" stroke="var(--accent)" strokeWidth={1.5} />
         <line x1={playhead} x2={playhead} y1={0} y2={H} stroke="var(--danger)" />
         {keys.map((k, i) => (
           <circle key={i} cx={clamp((k.atUs / clip.durationUs) * W, 6, W - 6)} cy={y(k.value)} r={i === at ? 5.5 : 4.5} fill={i === at ? 'var(--warn)' : 'var(--panel)'} stroke="var(--warn)" strokeWidth={2}
-            tabIndex={0} role="button" aria-label={`${prop} keyframe ${i + 1}, ${k.value}`} className="cursor-grab outline-none focus-visible:stroke-[3]"
+            tabIndex={0} role="button" aria-label={`${propName(prop)} keyframe ${i + 1}, ${k.value}`} className="cursor-grab outline-none focus-visible:stroke-[3]"
             onFocus={() => setChosen(i)}
             onPointerDown={(e) => { setChosen(i); held.current = [low, high]; drag.start(i)(e) }}
             onKeyDown={(e) => e.key === 'Enter' && go(i)} />

@@ -140,7 +140,7 @@ export function Preview() {
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden whitespace-nowrap">
           <Timecode />
           <Tip label={still ? 'Drawn by the render engine, exactly as the export will have it.' : 'Drawn live by the browser, close to the export. When playback rests in a saved project, the render engine draws the exact frame.'}>
-            <span className={cn('truncate rounded border px-1.5 text-[11px]', still ? 'border-teal/40 text-teal' : 'border-line text-dim')}>{still ? 'Engine frame' : 'Live preview'}</span>
+            <span className={cn('shrink-0 rounded border px-1.5 text-[11px]', still ? 'border-teal/40 text-teal' : 'border-line text-dim')}>{still ? 'Engine' : 'Live'}</span>
           </Tip>
           {making > 0 && <span className="truncate text-[11px] text-dim">Making {making} preview {making === 1 ? 'copy' : 'copies'}</span>}
         </div>

@@ -3,6 +3,7 @@ package assistant
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
@@ -20,10 +22,54 @@ type message struct {
 	Content string `json:"content"`
 }
 
-// Usage counts the tokens a plan used.
+// Usage counts the tokens and time a plan used, summed over its attempts.
 type Usage struct {
 	Input  int64 `json:"input"`
 	Output int64 `json:"output"`
+	// LoadMS is the time a local model took to load; PromptMS to read the prompt;
+	// GenerateMS to write the answer. FirstTokenMS is from sending to the first word.
+	LoadMS       int64 `json:"loadMs,omitempty"`
+	PromptMS     int64 `json:"promptMs,omitempty"`
+	GenerateMS   int64 `json:"generateMs,omitempty"`
+	FirstTokenMS int64 `json:"firstTokenMs,omitempty"`
+	// ContextTokens is the context window a local model was given.
+	ContextTokens int `json:"contextTokens,omitempty"`
+}
+
+func (u *Usage) add(o Usage) {
+	u.Input += o.Input
+	u.Output += o.Output
+	u.LoadMS += o.LoadMS
+	u.PromptMS += o.PromptMS
+	u.GenerateMS += o.GenerateMS
+	if u.FirstTokenMS == 0 {
+		u.FirstTokenMS = o.FirstTokenMS
+	}
+	u.ContextTokens = max(u.ContextTokens, o.ContextTokens)
+}
+
+// Warmth tells where a loaded model runs.
+type Warmth struct {
+	Ready  bool  `json:"ready"`
+	LoadMS int64 `json:"loadMs,omitempty"`
+	// SizeBytes is the memory the model takes; GPUBytes the part in graphics memory.
+	SizeBytes int64 `json:"sizeBytes,omitempty"`
+	GPUBytes  int64 `json:"gpuBytes,omitempty"`
+}
+
+// keepAlive holds a local model in memory between requests.
+const keepAlive = "30m"
+
+// firstWord records when the first text arrives.
+type firstWord struct {
+	began time.Time
+	at    int64
+}
+
+func (f *firstWord) saw(text string) {
+	if f.at == 0 && text != "" {
+		f.at = time.Since(f.began).Milliseconds()
+	}
 }
 
 const maxReply = 4 << 20
@@ -98,21 +144,35 @@ func ollamaChat(ctx context.Context, c connection, system string, history []mess
 		size += len(m.Content)
 	}
 	// Ollama silently drops the start of a prompt that does not fit, so ask for enough room.
-	window := max(8192, size/3+4096)
-	if window > 65536 {
+	window := max(4096, size/3+2048)
+	if c.ContextTokens > 0 {
+		if c.ContextTokens < size/3+512 {
+			return "", Usage{}, invalid("the prompt needs about %d tokens, more than the %d set for this provider", size/3+512, c.ContextTokens)
+		}
+		window = c.ContextTokens
+	}
+	if window > 131072 {
 		return "", Usage{}, invalid("this project is too large for a local model")
 	}
+	predict := 2048
+	if c.MaxTokens > 0 {
+		predict = c.MaxTokens
+	}
 	var text strings.Builder
-	var usage Usage
+	usage := Usage{ContextTokens: window}
+	first := firstWord{began: time.Now()}
 	err := lines(ctx, c.endpoint+"/api/chat", c.key, map[string]any{
-		"model": c.model, "messages": append([]message{{"system", system}}, history...), "stream": true, "format": answer(), "think": false,
-		"options": map[string]any{"num_ctx": window, "num_predict": 4096, "temperature": 0.1 + 0.15*float64(len(history)-1)},
+		"model": c.model, "messages": append([]message{{"system", system}}, history...), "stream": true, "format": answer(), "think": false, "keep_alive": keepAlive,
+		"options": map[string]any{"num_ctx": window, "num_predict": predict, "temperature": 0.1 + 0.15*float64(len(history)-1)},
 	}, func(line []byte) error {
 		var part struct {
 			Message message `json:"message"`
 			Error   string  `json:"error"`
 			Input   int64   `json:"prompt_eval_count"`
 			Output  int64   `json:"eval_count"`
+			Load    int64   `json:"load_duration"`
+			Prompt  int64   `json:"prompt_eval_duration"`
+			Eval    int64   `json:"eval_duration"`
 		}
 		if err := json.Unmarshal(line, &part); err != nil {
 			return err
@@ -121,11 +181,43 @@ func ollamaChat(ctx context.Context, c connection, system string, history []mess
 			return errors.New("Ollama: " + part.Error)
 		}
 		text.WriteString(part.Message.Content)
+		first.saw(part.Message.Content)
 		emit(part.Message.Content)
-		usage = Usage{usage.Input + part.Input, usage.Output + part.Output}
+		usage.Input += part.Input
+		usage.Output += part.Output
+		usage.LoadMS += part.Load / 1e6
+		usage.PromptMS += part.Prompt / 1e6
+		usage.GenerateMS += part.Eval / 1e6
 		return nil
 	})
+	usage.FirstTokenMS = first.at
 	return text.String(), usage, err
+}
+
+// ollamaWarm loads the model without asking anything and reads where it ended up.
+func ollamaWarm(ctx context.Context, c connection) (Warmth, error) {
+	var loaded struct {
+		Load int64 `json:"load_duration"`
+	}
+	if err := request(ctx, http.MethodPost, c.endpoint+"/api/generate", c.key, map[string]any{"model": c.model, "keep_alive": keepAlive, "stream": false}, &loaded); err != nil {
+		return Warmth{}, err
+	}
+	w := Warmth{Ready: true, LoadMS: loaded.Load / 1e6}
+	var running struct {
+		Models []struct {
+			Name string `json:"name"`
+			Size int64  `json:"size"`
+			VRAM int64  `json:"size_vram"`
+		} `json:"models"`
+	}
+	if request(ctx, http.MethodGet, c.endpoint+"/api/ps", c.key, nil, &running) == nil {
+		for _, m := range running.Models {
+			if m.Name == c.model || strings.TrimSuffix(m.Name, ":latest") == c.model {
+				w.SizeBytes, w.GPUBytes = m.Size, m.VRAM
+			}
+		}
+	}
+	return w, nil
 }
 
 func ollamaModels(ctx context.Context, c connection) ([]string, error) {
@@ -145,10 +237,15 @@ func ollamaModels(ctx context.Context, c connection) ([]string, error) {
 func openaiChat(ctx context.Context, c connection, system string, history []message, emit func(string)) (string, Usage, error) {
 	var text strings.Builder
 	var usage Usage
-	err := lines(ctx, c.endpoint+"/chat/completions", c.key, map[string]any{
+	first := firstWord{began: time.Now()}
+	body := map[string]any{
 		"model": c.model, "messages": append([]message{{"system", system}}, history...), "response_format": map[string]string{"type": "json_object"},
 		"stream": true, "stream_options": map[string]bool{"include_usage": true},
-	}, func(line []byte) error {
+	}
+	if c.MaxTokens > 0 {
+		body["max_tokens"] = c.MaxTokens
+	}
+	err := lines(ctx, c.endpoint+"/chat/completions", c.key, body, func(line []byte) error {
 		data, ok := bytes.CutPrefix(line, []byte("data:"))
 		if data = bytes.TrimSpace(data); !ok || bytes.Equal(data, []byte("[DONE]")) {
 			return nil
@@ -173,13 +270,16 @@ func openaiChat(ctx context.Context, c connection, system string, history []mess
 		}
 		if len(part.Choices) > 0 {
 			text.WriteString(part.Choices[0].Delta.Content)
+			first.saw(part.Choices[0].Delta.Content)
 			emit(part.Choices[0].Delta.Content)
 		}
 		if part.Usage != nil {
-			usage = Usage{part.Usage.Input, part.Usage.Output}
+			usage.Input, usage.Output = part.Usage.Input, part.Usage.Output
 		}
 		return nil
 	})
+	usage.FirstTokenMS = first.at
+	usage.GenerateMS = time.Since(first.began).Milliseconds() - first.at
 	return text.String(), usage, err
 }
 
@@ -204,7 +304,7 @@ func claudeClient(c connection) anthropic.Client {
 func claudeChat(ctx context.Context, c connection, system string, history []message, emit func(string)) (string, Usage, error) {
 	params := anthropic.BetaMessageNewParams{
 		Model:     c.model,
-		MaxTokens: 32000,
+		MaxTokens: int64(cmp.Or(c.MaxTokens, 32000)),
 		System:    []anthropic.BetaTextBlockParam{{Text: system, CacheControl: anthropic.NewBetaCacheControlEphemeralParam()}},
 	}
 	// These models may decline a harmless request; the service then retries it on another model.
@@ -221,6 +321,7 @@ func claudeChat(ctx context.Context, c connection, system string, history []mess
 		}
 	}
 	client := claudeClient(c)
+	first := firstWord{began: time.Now()}
 	stream := client.Beta.Messages.NewStreaming(ctx, params)
 	defer stream.Close()
 	var res anthropic.BetaMessage
@@ -230,13 +331,15 @@ func claudeChat(ctx context.Context, c connection, system string, history []mess
 			return "", Usage{}, err
 		}
 		if d, ok := event.AsAny().(anthropic.BetaRawContentBlockDeltaEvent); ok {
+			first.saw(d.Delta.Text)
 			emit(d.Delta.Text)
 		}
 	}
 	if err := stream.Err(); err != nil {
 		return "", Usage{}, claudeError(err)
 	}
-	usage := Usage{res.Usage.InputTokens + res.Usage.CacheReadInputTokens + res.Usage.CacheCreationInputTokens, res.Usage.OutputTokens}
+	usage := Usage{Input: res.Usage.InputTokens + res.Usage.CacheReadInputTokens + res.Usage.CacheCreationInputTokens, Output: res.Usage.OutputTokens,
+		FirstTokenMS: first.at, GenerateMS: time.Since(first.began).Milliseconds() - first.at}
 	switch res.StopReason {
 	case anthropic.BetaStopReasonRefusal:
 		return "", usage, errors.New("Claude declined this request")

@@ -1,5 +1,5 @@
 import {
-  AudioLines, Blend, Captions, Clapperboard, FileDown, FileUp, Film, Folder, Image, LayoutTemplate, Palette, Plus, Search, Shapes, Sticker, Trash2, Type, WandSparkles, type LucideIcon,
+  AudioLines, Blend, Captions, Clapperboard, FileDown, FileUp, Film, Folder, Image, LayoutTemplate, Palette, Plus, Search, Shapes, Star, Sticker, Trash2, Type, WandSparkles, X, type LucideIcon,
 } from 'lucide-react'
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api } from '@/backend/api'
@@ -8,11 +8,11 @@ import { TEMPLATES } from '@/dev/demo'
 import { EFFECTS, FILTERS, LOOKS, MOTION_PRESETS, STICKERS, TEXT_PRESETS, TRANSITIONS, type TextPreset } from '@/model/catalog'
 import { endOf, shortTime } from '@/model/time'
 import type { Asset } from '@/model/types'
-import { addAsset, addCaption, addText, applyFilter, applyLook, applyTransition, importCaptions, pickFiles, toggleEffect } from '@/state/commands'
+import { addAsset, addCaption, addText, applyFilter, applyLook, applyMyLook, applyTransition, importCaptions, saveMyLook, pickFiles, toggleEffect } from '@/state/commands'
 import { draggable } from '@/state/drag'
 import { useEditor } from '@/state/editor'
 import { transport } from '@/state/transport'
-import { openDialog, useUi, type LibraryTab } from '@/state/ui'
+import { openDialog, toggleFavorite, useUi, type LibraryTab, type UserLook } from '@/state/ui'
 import { onMediaCache, thumbnails } from '@/timeline/mediaCache'
 import { useTemplate } from '@/dialogs/templates'
 
@@ -85,18 +85,12 @@ function Content({ tab, query }: { tab: LibraryTab; query: string }) {
     case 'captions':
       return <CaptionList />
     case 'effects':
-      return (
-        <Scroll hint="Click to use on the selected clip, or drag onto a clip. Everything stays editable in the inspector.">
-          <Grouped items={[...match(LOOKS), ...match(EFFECTS).map((e) => ({ ...e, group: `Single effects: ${e.group.toLowerCase()}`, single: e }))]} render={(i) => ('single' in i
-            ? <Effect key={`effect-${i.id}`} item={i.single} />
-            : <Tile key={i.id} label={i.name} onClick={() => applyLook(i)} {...draggable({ type: 'look', item: i })}><Picture name={`look-${i.id}`} /></Tile>)} />
-        </Scroll>
-      )
+      return <Effects query={query} />
     case 'transitions':
       return (
         <Scroll hint="A transition plays at the start of a clip.">
-          <Grouped items={match(TRANSITIONS)} render={(t) => (
-            <Tile key={t.id} label={t.name} onClick={() => void applyTransition(t.id)} {...draggable({ type: 'transition', id: t.id })}>
+          <Grouped items={pinned(match(TRANSITIONS), 'transition')} render={(t) => (
+            <Tile key={t.group + t.id} fav={`transition:${t.id}`} label={t.name} onClick={() => void applyTransition(t.id)} {...draggable({ type: 'transition', id: t.id })}>
               <Picture name={`transition-${t.id}`} />
             </Tile>
           )} />
@@ -105,11 +99,11 @@ function Content({ tab, query }: { tab: LibraryTab; query: string }) {
     case 'filters':
       return (
         <Scroll hint="Filters set ordinary color adjustments, so you can fine-tune them afterwards.">
-          <Grid>{match(FILTERS).map((f) => (
-            <Tile key={f.id} label={f.name} onClick={() => void applyFilter(f)} {...draggable({ type: 'filter', item: f })}>
+          <Grouped items={pinned(match(FILTERS).map((f) => ({ ...f, group: 'All filters' })), 'filter')} render={(f) => (
+            <Tile key={f.group + f.id} fav={`filter:${f.id}`} label={f.name} onClick={() => void applyFilter(f)} {...draggable({ type: 'filter', item: f })}>
               <Picture name={`filter-${f.id}`} />
             </Tile>
-          ))}</Grid>
+          )} />
         </Scroll>
       )
     case 'stickers':
@@ -158,17 +152,70 @@ function Grouped<T extends { group: string }>({ items, render }: { items: T[]; r
 
 const Empty = () => <p className="p-4 text-center text-dim">Nothing matches this search.</p>
 
-const Tile = ({ label, children, active, ...props }: React.ComponentProps<'button'> & { label: string; active?: boolean }) => (
-  <button type="button" aria-pressed={active} className="group min-w-0 text-left" {...props}>
-    <span className={cn('flex aspect-video items-center justify-center overflow-hidden rounded border border-line bg-raised text-dim group-hover:border-accent', active && 'border-accent text-accent')}>{children}</span>
-    <span className={cn('block truncate pt-1 text-[11px]', active && 'text-accent')}>{label}</span>
-  </button>
-)
+function Tile({ label, children, active, fav, ...props }: React.ComponentProps<'button'> & { label: string; active?: boolean; fav?: string }) {
+  const starred = useUi((s) => !!fav && s.favorites.includes(fav))
+  return (
+    <div className="group relative min-w-0">
+      <button type="button" aria-pressed={active} className="block w-full min-w-0 text-left" {...props}>
+        <span className={cn('flex aspect-video items-center justify-center overflow-hidden rounded border border-line bg-raised text-dim group-hover:border-accent', active && 'border-accent text-accent')}>{children}</span>
+        <span className={cn('block truncate pt-1 text-[11px]', active && 'text-accent')}>{label}</span>
+      </button>
+      {fav && (
+        <button type="button" aria-label={starred ? `Remove ${label} from favourites` : `Add ${label} to favourites`} aria-pressed={starred} onClick={() => toggleFavorite(fav)}
+          className={cn('absolute top-1 right-1 rounded bg-black/55 p-0.5 text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100', starred && 'text-warn opacity-100')}>
+          <Star className={cn('size-3', starred && 'fill-current')} />
+        </button>
+      )}
+    </div>
+  )
+}
+
+/** Adds Favourites and Recently used groups, in front, for items of one kind. */
+function pinned<T extends { id: string; group: string }>(items: T[], kind: string): T[] {
+  const { favorites, recent } = useUi.getState()
+  const pick = (keys: string[], group: string) => keys.flatMap((k) => (k.startsWith(`${kind}:`) ? items.filter((i) => `${kind}:${i.id}` === k).map((i) => ({ ...i, group })) : []))
+  return [...pick(favorites, 'Favourites'), ...pick(recent, 'Recently used'), ...items]
+}
+
+function Effects({ query }: { query: string }) {
+  useUi((s) => [s.favorites, s.recent])
+  const mine = useUi((s) => s.myLooks)
+  const [name, setName] = useState('')
+  const has = (n: string) => n.toLowerCase().includes(query)
+  type Item = { id: string; name: string; group: string; kind: 'look' | 'effect' | 'mine'; look?: (typeof LOOKS)[number]; effect?: (typeof EFFECTS)[number]; my?: UserLook }
+  const all: Item[] = [
+    ...mine.filter((m) => has(m.name)).map((m) => ({ id: m.id, name: m.name, group: 'My presets', kind: 'mine' as const, my: m })),
+    ...LOOKS.filter((l) => has(l.name)).map((l) => ({ id: l.id, name: l.name, group: l.group, kind: 'look' as const, look: l })),
+    ...EFFECTS.filter((e) => has(e.name)).map((e) => ({ id: e.id, name: e.name, group: `Single effects: ${e.group.toLowerCase()}`, kind: 'effect' as const, effect: e })),
+  ]
+  const { favorites, recent } = useUi.getState()
+  const front = (keys: string[], group: string) => keys.flatMap((k) => all.filter((i) => `${i.kind}:${i.id}` === k).map((i) => ({ ...i, group })))
+  const items = [...front(favorites, 'Favourites'), ...front(recent, 'Recently used'), ...all]
+  return (
+    <Scroll hint="Click to use on the selected clip, or drag onto a clip. Everything stays editable in the inspector. Star an item to keep it at the top.">
+      <form className="flex gap-1.5 pb-3" onSubmit={(e) => { e.preventDefault(); saveMyLook(name); setName('') }}>
+        <TextInput aria-label="Preset name" placeholder="Name for the selected clip's look" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} className="min-w-0 flex-1" />
+        <Button type="submit" variant="outline">Save preset</Button>
+      </form>
+      <Grouped items={items} render={(i) => {
+        const key = `${i.group}-${i.kind}-${i.id}`
+        if (i.kind === 'effect') return <Effect key={key} item={i.effect!} />
+        if (i.kind === 'mine') return (
+          <div key={key} className="relative">
+            <Tile fav={`mine:${i.id}`} label={i.name} onClick={() => void applyMyLook(i.my!)}><span className="px-1 text-center text-[11px]">{i.my!.effects.length} effects, {Object.keys(i.my!.props).length} settings</span></Tile>
+            {i.group === 'My presets' && <button type="button" aria-label={`Delete ${i.name}`} onClick={() => useUi.setState((s) => ({ myLooks: s.myLooks.filter((m) => m.id !== i.id) }))} className="absolute top-1 left-1 rounded bg-black/55 p-0.5 text-white"><X className="size-3" /></button>}
+          </div>
+        )
+        return <Tile key={key} fav={`look:${i.id}`} label={i.name} onClick={() => applyLook(i.look!)} {...draggable({ type: 'look', item: i.look! })}><Picture name={`look-${i.id}`} /></Tile>
+      }} />
+    </Scroll>
+  )
+}
 
 function Effect({ item }: { item: (typeof EFFECTS)[number] }) {
   const active = useEditor((s) => s.selection.length > 0 && s.project.tracks.some((t) => t.clips.some((c) => c.id === s.selection[0] && c.effects?.includes(item.id))))
   return (
-    <Tile label={item.name} active={active} onClick={() => void toggleEffect(item.id, item.name)} {...draggable({ type: 'effect', item })}>
+    <Tile fav={`effect:${item.id}`} label={item.name} active={active} onClick={() => void toggleEffect(item.id, item.name)} {...draggable({ type: 'effect', item })}>
       <Picture name={`effect-${item.id}`} />
     </Tile>
   )

@@ -5,7 +5,7 @@ import { endOf, findClip, fit } from '@/model/time'
 import type { Clip, Operation, Project, Track, TrackKind } from '@/model/types'
 import { useEditor } from './editor'
 import { transport } from './transport'
-import { useUi } from './ui'
+import { markUsed, useUi, type UserLook } from './ui'
 
 const editor = () => useEditor.getState()
 
@@ -156,25 +156,48 @@ const update = (found: { clip: Clip }[], label: string, change: (c: Clip) => Rec
   found.length ? editor().run(found.map(({ clip }) => ({ op: 'clip.update', params: { clipId: clip.id, ...change(clip) } })), label) : undefined
 
 export const applyTransition = (type: string | undefined, clipId?: string) =>
-  update(
+  (type && markUsed(`transition:${type}`), update(
     clipId ? selectedClips(editor().project, [clipId]) : need((c, t) => t.kind === 'video' && !!c.assetId, 'Select a video clip first. The transition starts that clip.'),
     type ? `Add ${transitionName(type)}` : 'Remove transition',
     (c) => ({ transition: type ? { type, durationUs: c.transition?.durationUs ?? 6e5 } : undefined }),
-  )
+  ))
 
 export const toggleEffect = (id: string, name: string) =>
-  update(need((_, t) => t.kind === 'video' || t.kind === 'adjustment', 'Select a video or adjustment clip first'), name, (c) => ({
+  (markUsed(`effect:${id}`), update(need((_, t) => t.kind === 'video' || t.kind === 'adjustment', 'Select a video or adjustment clip first'), name, (c) => ({
     effects: c.effects?.includes(id) ? c.effects.filter((e) => e !== id) : [...(c.effects ?? []), id],
-  }))
+  })))
 
 export const applyFilter = (f: (typeof FILTERS)[number]) =>
-  update(need((_, t) => t.kind === 'video' || t.kind === 'adjustment', 'Select a video or adjustment clip first'), f.name, () => ({
+  (markUsed(`filter:${f.id}`), update(need((_, t) => t.kind === 'video' || t.kind === 'adjustment', 'Select a video or adjustment clip first'), f.name, () => ({
     props: { ...Object.fromEntries(COLOR_PROPS.map((k) => [k, 0])), ...f.props },
-  }))
+  })))
 
 export const applyLook = (look: Look) => {
   const found = need((_, t) => t.kind !== 'audio', 'Select a video or text clip first')
-  if (found.length) void editor().run(found.map(({ clip }) => ({ op: 'look.apply', params: { clipId: clip.id, look: look.id } })), look.name)
+  if (!found.length) return
+  markUsed(`look:${look.id}`)
+  void editor().run(found.map(({ clip }) => ({ op: 'look.apply', params: { clipId: clip.id, look: look.id } })), look.name)
+}
+
+/** A user's own preset sets the effects and adjustments saved from a clip. */
+export const applyMyLook = (look: UserLook) => {
+  markUsed(`mine:${look.id}`)
+  return update(need((_, t) => t.kind === 'video' || t.kind === 'adjustment', 'Select a video or adjustment clip first'), look.name, (c) => ({
+    effects: [...new Set([...(c.effects ?? []), ...look.effects])],
+    props: look.props,
+  }))
+}
+
+/** Saves the selected clip's effects, colour and effect strengths as a preset. */
+export function saveMyLook(name: string) {
+  const [found] = need((_, t) => t.kind === 'video' || t.kind === 'adjustment', 'Select the clip whose look you want to keep')
+  if (!found) return
+  const keep = (k: string) => (COLOR_PROPS as readonly string[]).includes(k) || k.startsWith('fx')
+  const props = Object.fromEntries(Object.entries(found.clip.props ?? {}).filter(([k, v]) => keep(k) && typeof v === 'number')) as Record<string, number>
+  const look: UserLook = { id: crypto.randomUUID().slice(0, 8), name: name.trim().slice(0, 40) || 'My look', effects: found.clip.effects ?? [], props }
+  if (!look.effects.length && !Object.keys(props).length) return void editor().notify('That clip has no effects or colour changes to keep.', true)
+  useUi.setState((s) => ({ myLooks: [...s.myLooks, look].slice(-60) }))
+  editor().notify(`Saved "${look.name}" in My presets.`)
 }
 
 export async function pickFiles() {

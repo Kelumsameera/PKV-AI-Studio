@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -65,6 +67,30 @@ func TestLooksAreValid(t *testing.T) {
 			if _, err := Edit(t.Context(), file, edit.Env{}, Request{Operations: []edit.Operation{{Op: "look.apply", Params: params}}}); err != nil {
 				t.Errorf("%s on %d us: %v", look.ID, us, err)
 			}
+		}
+	}
+}
+
+func TestCaptionsFromAFileStayInAllowedFolders(t *testing.T) {
+	path := setup(t)
+	dir := filepath.Dir(path)
+	text := []byte("1\n00:00:01,000 --> 00:00:02,000\nආයුබෝවන්\n")
+	for _, name := range []string{"subs.srt", "secret.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), text, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := edit.Env{}
+	closed := edit.Env{CheckPath: func(string) error { return errors.New("outside the workspace") }}
+	if _, err := Edit(t.Context(), path, open, Request{Operations: []edit.Operation{op("captions.import", `{"path":"subs.srt"}`)}}); err != nil {
+		t.Error(err)
+	}
+	for name, c := range map[string]struct {
+		env    edit.Env
+		params string
+	}{"another file type": {open, `{"path":"secret.txt"}`}, "outside": {closed, `{"path":"subs.srt"}`}, "neither": {open, `{}`}} {
+		if _, err := Edit(t.Context(), path, c.env, Request{Operations: []edit.Operation{op("captions.import", c.params)}}); err == nil {
+			t.Errorf("%s was accepted", name)
 		}
 	}
 }

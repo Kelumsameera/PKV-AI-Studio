@@ -121,6 +121,9 @@ func New(o Options) http.Handler {
 		}
 		return value(s.Assistant.Configure(r.PathValue("id"), change))
 	}))
+	mux.HandleFunc("POST /api/assistant/providers/{id}/warm", s.handle(func(r *http.Request) (any, error) {
+		return value(s.Assistant.Warm(r.Context(), r.PathValue("id")))
+	}))
 	mux.HandleFunc("GET /api/assistant/providers/{id}/models", s.handle(func(r *http.Request) (any, error) {
 		return value(s.Assistant.Models(r.Context(), r.PathValue("id")))
 	}))

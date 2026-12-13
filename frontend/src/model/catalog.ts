@@ -138,3 +138,9 @@ export const effectName = (id: string) => EFFECTS.find((t) => t.id === id)?.name
 export const presetClip = (preset: TextPreset): Omit<Clip, 'id' | 'startUs'> => ({
   name: preset.name, durationUs: 4e6, sourceStartUs: 0, text: preset.text, props: preset.props, keys: preset.keys,
 })
+
+const PROP_NAMES: Partial<Record<NumericProp, string>> = {
+  x: 'Position X', y: 'Position Y', anchorX: 'Anchor X', anchorY: 'Anchor Y', cropL: 'Crop left', cropT: 'Crop top', cropR: 'Crop right', cropB: 'Crop bottom', maskSize: 'Mask size', maskFeather: 'Mask feather',
+}
+export const propName = (prop: NumericProp) =>
+  PROP_NAMES[prop] ?? EFFECTS.find((e) => effectAmount(e.id) === prop)?.name ?? prop[0].toUpperCase() + prop.slice(1)

@@ -1,38 +1,47 @@
 # PKV AI Studio development checkpoint
 
-- **Branch:** `develop`. Core `4471f41`, interface `880b25d`, looks `9cd6066`, engine `d63e1b8`, then "Speed up CPU rendering with AVX2".
-- **Last verified (2026-12-13):** `go vet`, `go test ./...` (includes a real export), frontend typecheck, `scripts/build.ps1`. Real 1080p exports were checked with FFprobe, by eye and against the interface preview.
+- **Branch:** `develop`, not pushed. Latest: "Add ready-made looks, engine-drawn thumbnails and a tested installer", then "Verify with a one-minute film, Codex and the desktop app".
+- **Last verified (2026-12-13):** `go vet`, `go test ./...` (includes a real export), `kernels-test`, frontend typecheck and build, `scripts/build.ps1`, the desktop app driven through its real window, and a 60 s 1080p film (`scripts/make-demo-project.py`).
 
 ## Done
 
 - **Go core:** schema v2 with v1 migration, rational frame rates, frame snapping, atomic operation batches, revision checks, dry run, on-disk undo and redo, file locks. `internal/edit` is the single operation registry; CLI flags, MCP tools and the API derive from it.
-- **Operations:** settings, media import/relink/remove, tracks, clip add/move/trim/split/slip/speed/delete with ripple, plus `clip.insert`, `clip.update`, `text.add`, `effect.*`, `transition.*` and `keyframe.*`.
+- **Operations:** settings, media import/relink/remove, tracks, clip add/move/trim/split/slip/speed/delete with ripple, `clip.ramp`, `clip.reverse`, `clip.freeze`, `clip.group`, `clip.shift`, `clip.detach`, `clip.normalize`, `clip.insert`, `clip.update`, `text.add`, `effect.*`, `look.apply`, `transition.*`, `keyframe.*`, `captions.import` (SRT or VTT, as a file or text), `track.audio` and `marker.*` with beat detection.
 - **Looks:** `internal/project/looks.go` defines the effects, transitions, numeric properties, masks, easing and text styles a project can hold. Text, caption and adjustment tracks are stored too.
 - **`pkv-video`, `pkv-mcp` (stdio), `pkv-server`** (loopback, bearer token, Host/Origin checks).
 - **Hardware detection:** real test encodes through the FFmpeg executable. `h264_qsv` and `hevc_qsv` pass on this PC; AV1 QSV, NVENC and AMF are unavailable.
-- **Render engine (`native-engine/`, C++20):** linked to the FFmpeg 9.1 libraries. `pkv_engine.dll` has a versioned C ABI; Go uses it through the isolated worker `pkv-render.exe` (one job as JSON on stdin, progress on stdout). Drawing with Direct3D 11 or the CPU: all layers, keyframes, masks, 12 effects and 11 transitions; DirectWrite text, checked with Sinhala; audio mix with fades, pitch-preserving speed and limiter; H.264 and HEVC through Quick Sync or software, AAC.
+- **Render engine (`native-engine/`, C++20):** linked to the FFmpeg 9.1 libraries. `pkv_engine.dll` has a versioned C ABI; Go uses it through the isolated worker `pkv-render.exe` (one job as JSON on stdin, progress on stdout). Drawing with Direct3D 11 or the CPU: all layers, keyframes, masks, effects with adjustable strength, transitions, speed ramps, reverse and freeze; DirectWrite text, checked with Sinhala; audio mix with per-track EQ, compressor, ducking and gain, fades, pitch-preserving speed and limiter; H.264 and HEVC through Quick Sync or software, AAC.
 - **GPU path:** 8-bit 4:2:0 video is decoded by D3D11VA into textures, drawn by HLSL shaders and handed to Quick Sync as shared surfaces, with no copy through CPU memory. There is one copy inside the GPU, because the driver refuses a render target array for the encoder's pool. Titles, stills, HDR, 10-bit and alpha media are prepared by the CPU and uploaded. Other encoders read the drawn NV12 back. Any GPU failure repeats the job on the CPU (checked with injected failures); `--renderer d3d11` shows the error instead. Exports report `cpu`, `d3d11` or `d3d11-shared`.
 - **Exports (`internal/render`):** planning, encoder fallback, cancel, verification, safe file names, one-at-a-time queue. Available in the CLI, API, MCP and the Export dialog.
-- **Interface (`frontend/`):** toolbar and menus, 11 library sections, browser preview, inspector, Canvas timeline, assistant panel, PKV command terminal, 12 dialogs, templates, shortcuts, themes. A demo can be saved as a project file, slider drags become one saved edit, and edits made by the CLI or an agent appear within about three seconds.
+- **Interface (`frontend/`):** toolbar and menus, library sections, inspector with colour, masks, keyframe curve and speed ramp editors, audio mixer with meters, Canvas timeline (multi-select, groups, snapping, ripple, markers, waveforms, thumbnails), command terminal, dialogs, shortcuts, two themes. Drags change only the screen and commit one operation at the end. Paused frames come from the engine; playback is drawn in the browser.
+- **Looks:** 45 ready-made looks in `internal/project/presets.json`, used by the core and the interface. Their 84 thumbnails were drawn by the engine (`scripts/make-thumbnails.mjs`).
+- **AI assistant (`internal/assistant`):** Ollama, OpenAI-compatible services and Claude. The model answers with a JSON plan; the core checks it by dry run, gives up to three attempts, and changes nothing until the person approves. A plan is one revision, so one undo removes it. Keys are encrypted with DPAPI. Claude requests allow a server-side fallback model.
+- **Proxies (`internal/proxy`):** 540p copies of videos above 720p for playback only, one at a time, 2 GB limit.
+- **Desktop app (`cmd/pkv-studio`):** WebView2 window with the core and the built interface inside. go-webview2 is used in place of Wails, whose asset server buffers whole responses and so cannot stream long video. Loopback only, port 47823.
+- **Package:** `scripts/package.ps1` makes `PKV-AI-Studio-Setup.exe` (per user, no administrator rights, with uninstaller) and a portable ZIP, with license notices.
 
 ## Not done
 
-- Proxies, caches, smart and incremental rendering. Intel Iris Xe is the only GPU tested; a real device loss was not tested.
-- Software HEVC is slow (about 5 fps at 1080p): the AVX code of kvazaar crashes in this FFmpeg build, also in `ffmpeg.exe`, so it is turned off.
+- **Assistant:** it does not use the providers' own tool calling. Only the local `qwen3.5:4b` was tested: it needs minutes per plan on this PC and can leave out part of a request. Claude and OpenAI-compatible services are tested only against stand-in servers, for want of keys.
+- **MCP with Claude Code:** it connected and listed all 53 tools, but ran no task: its sign-in on this PC has expired. Run `claude`, sign in, and repeat the task.
+- Speech recognition, media analysis, noise reduction, optical flow, a general motion blur effect (only the whip transition blurs with movement), nested sequences.
+- Playback in the preview is an approximation of the export; pause to see the engine's frame.
+- Strong film grain loses detail in H.264 at the present bit rates (25 dB PSNR against the drawn frame, 37 dB for ordinary frames).
+- Sound of sped-up and ramped clips is on average 12 to 21 ms early; at normal speed the error is below 1 ms and in slow motion below 8 ms on average.
+- Smart and incremental rendering, render cache. Intel Iris Xe is the only GPU tested; a real device loss was not tested.
+- Software HEVC is slow (about 5 fps at 1080p): the AVX code of kvazaar crashes in this FFmpeg build, so it is turned off.
 - WebM, AV1 and audio-only export. NVENC and AMF are tried but could not be tested here. HDR sources are untested.
-- Preview playback still uses the browser; only still frames come from the engine.
-- AI providers, speech recognition, media analysis. The assistant uses fixed keyword rules (`frontend/src/dev/planner.ts`) and says so.
-- SDKs, OpenAPI file, Wails shell, installer, CI, SQLite.
-- Playback frame rate of the interface is unmeasured: the test pane throttled all pages to about 1 fps.
+- SDKs, OpenAPI file, CI, SQLite. The installer is not signed, so Windows SmartScreen will warn.
+- Dropping files was tested with the browser's drag events, not with a hand-made drag from Explorer.
 
 ## Decisions
 
 - `native-engine/src/kernels.cpp` holds the row operations, each in portable and AVX2 form chosen at run time (`PKV_NO_SIMD=1` forces portable). Both must give identical bytes: build and run the CMake target `kernels-test` after changing one.
-- `frontend/src/preview/compositor.ts` and `frontend/src/dev/` are the development adapter. They are never used for export. `compositor.ts`, `native-engine/src/compositor.cpp` and `native-engine/src/gpu.cpp` with `shaders/pkv.hlsl` must draw the same looks: change them together. `scene.cpp` holds what both engine backends share.
+- `frontend/src/preview/compositor.ts` draws playback only and is never used for export. `compositor.ts`, `native-engine/src/compositor.cpp` and `native-engine/src/gpu.cpp` with `shaders/pkv.hlsl` must draw the same looks: change them together. `scene.cpp` holds what both engine backends share.
 - Single frames are drawn by the CPU unless `renderer` is `d3d11`: starting the GPU is not worth it for one picture.
-- `frontend/src/model/ops.ts` mirrors core operations for demo projects, `frontend/src/backend/terminal.ts` mirrors their flags, and `frontend/src/model/catalog.ts` mirrors `internal/project/looks.go`. Keep them in step with the Go code.
+- `frontend/src/model/ops.ts` mirrors core operations for demo projects, `frontend/src/backend/terminal.ts` mirrors their flags, and `frontend/src/model/catalog.ts` and `propLimits` in `types.ts` mirror `internal/project/looks.go`. Keep them in step with the Go code.
 - Large files live in `%LOCALAPPDATA%\PKV-AI-Studio`; `frontend/node_modules` is a junction to it.
-- Stay under the disk budget: about 6 GB was free on C:.
+- Stay under the disk budget: about 4 GB was free on C:.
 - llvm-mingw stands in for MSVC and the Windows SDK named in the specification because disk space is short. FFmpeg is the LGPL shared build.
 
 ## Measured on this PC (i5-1135G7, 1080p30, QSV)
@@ -48,10 +57,22 @@ Alternate runs of the 34 s demo, including verification: 14.3 to 14.5 s drawn by
 
 Peak memory is 285 to 365 MB, about 500 MB for 4K (714 MB on the CPU). The limit is now the Quick Sync encoder, not drawing. `low_power=1` was about 15% faster there at slightly different quality and is not used. Timings on this laptop vary with heat and other programs, so compare builds alternately.
 
-GPU and CPU frames differ by 0.1 to 0.6 levels on average, without a colour bias; single pixels at sharp colour edges differ more.
+GPU and CPU frames of the film agree at 53 to 54 dB PSNR, largest difference 15 of 255. Projects made before this work draw bit-identically to commit `be105f8` on both backends.
+
+The 60 s film (12 video clips, 3 video layers, grade, titles, 25 sounds and captions) exports in 29 to 33 s with the GPU and 45 s with the CPU, both encoded by Quick Sync.
+
+Playback of a 4K HEVC proxy: 121 frames in 4 s, none dropped. Making that proxy took 9.9 s for 20 s of video.
+
+## MCP clients
+
+| Client | Result |
+| --- | --- |
+| In-process test client | Passes in `go test ./internal/mcpserver` |
+| Codex CLI 0.172.0 | Full task through tools only: project, media, tracks, title, effect, transition, keyframes, ramp, SRT file, frame, export. The 9 s MP4 was checked separately with FFprobe: 270 frames, 1280x720, H.264 and AAC |
+| Claude Code 2.1.340 | Connected, 53 tools found. No task run: sign-in expired |
 
 ## Next task
 
-Subtitle files (SRT, VTT), then the OpenAPI file and the SDKs.
+Repeat the MCP task with Claude Code, then the OpenAPI file and the SDKs, then speech recognition.
 
 Commands are in [README.md](README.md).

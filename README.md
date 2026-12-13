@@ -2,9 +2,13 @@
 
 AI-native Windows video editor by PKV TECHNOLOGIES, in development. People and AI agents edit the same projects through one Go core. Exports are drawn and encoded by a native C++ engine. See [PROJECT_STATE.md](PROJECT_STATE.md) for what works.
 
-## Run the interface
+## Install
 
-Needs Go 1.26 or later, Node.js 22 or later and FFmpeg (`ffprobe`) on PATH. Build output and packages go to `%LOCALAPPDATA%\PKV-AI-Studio`, outside OneDrive.
+Run `PKV-AI-Studio-Setup.exe`, or unpack the portable ZIP and start `PKV-AI-Studio.exe`. Neither needs Node.js, Go or FFmpeg. The installer is not signed, so Windows may warn. Windows 11 already has the WebView2 runtime the window needs. Projects are kept in `%LOCALAPPDATA%\PKV-AI-Studio\Projects` and stay there when the program is uninstalled.
+
+## Build
+
+Needs Go 1.26 or later and Node.js 22 or later. Output goes to `%LOCALAPPDATA%\PKV-AI-Studio`, outside OneDrive.
 
 ```powershell
 powershell -File scripts\setup-frontend.ps1
@@ -14,7 +18,19 @@ powershell -File scripts\build.ps1
 
 `setup-toolchain.ps1` downloads the C++ compiler, CMake, Ninja and the LGPL FFmpeg libraries with checked hashes; run it once. `build.ps1` builds the render engine and the Go programs.
 
-Then, in two terminals:
+Start the desktop app:
+
+```powershell
+& "$env:LOCALAPPDATA\PKV-AI-Studio\Build\PKV-AI-Studio.exe"
+```
+
+Make the installer and the portable ZIP in `%LOCALAPPDATA%\PKV-AI-Studio\Release`:
+
+```powershell
+powershell -File scripts\package.ps1
+```
+
+For work on the interface, run the server and Vite in two terminals and open http://127.0.0.1:5173:
 
 ```powershell
 & "$env:LOCALAPPDATA\PKV-AI-Studio\Build\pkv-server.exe"
@@ -24,9 +40,11 @@ Then, in two terminals:
 cd frontend; npm.cmd run dev
 ```
 
-Open http://127.0.0.1:5173. The demo project also works without `pkv-server`; saved projects and hardware checks need it. Node.js is used only to build and serve the interface during development.
+Remake the demo footage with `python scripts/make-demo-assets.py` (NumPy, Pillow, FFmpeg). Build and export the one-minute demo film with `python scripts/make-demo-project.py`; it goes to `%LOCALAPPDATA%\PKV-AI-Studio\Demo`.
 
-Regenerate the demo footage and sound with `python scripts/make-demo-assets.py` (NumPy, Pillow and FFmpeg).
+## AI assistant
+
+Press Ctrl+K and choose a provider under Tools, AI providers: Ollama on this computer, Claude, or any OpenAI-compatible service. The model proposes a plan; nothing changes until you approve it, and one undo takes it back. With a cloud provider, the timeline and your request are sent to that service; media files are not.
 
 ## Command line
 
@@ -40,6 +58,8 @@ pkv-video track add demo.json --id titles --kind text
 pkv-video text add demo.json --track-id titles --content "ආයුබෝවන්" --animation rise
 pkv-video effect list
 pkv-video keyframe properties
+pkv-video look list
+pkv-video captions import demo.json subtitles.srt
 pkv-video preview frame demo.json --at-us 1000000 --output frame.png
 pkv-video render demo.json --output demo.mp4 --resolution 1080p --encoder auto
 pkv-video export verify demo.mp4
@@ -57,7 +77,7 @@ claude mcp add pkv-ai-studio -- "$env:LOCALAPPDATA\PKV-AI-Studio\Build\pkv-mcp.e
 codex mcp add pkv-ai-studio -- "$env:LOCALAPPDATA\PKV-AI-Studio\Build\pkv-mcp.exe" --workspace "$env:LOCALAPPDATA\PKV-AI-Studio\Projects"
 ```
 
-These registrations have not been tested with either client yet; the server is tested with an in-process MCP client.
+Codex CLI completed an edit and export through this server. Claude Code connects and finds the tools, but has not run a full task yet.
 
 ## Local API
 
