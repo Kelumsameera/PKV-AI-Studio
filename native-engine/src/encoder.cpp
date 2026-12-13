@@ -1,6 +1,12 @@
 #include "encoder.h"
 #include "audio.h"
 #include <filesystem>
+#ifdef _WIN32
+#include <d3d11.h>
+extern "C" {
+#include <libavutil/hwcontext_d3d11va.h>
+}
+#endif
 
 namespace pkv {
 namespace {
@@ -22,11 +28,20 @@ FramePtr wrap(const Image &img) {
 
 } // namespace
 
-Encoder::Encoder(const Job &job) : job_(job), packet_(need(av_packet_alloc())), sws_(need(sws_alloc_context())) {
+Encoder::Encoder(const Job &job, AVBufferRef *device) : job_(job), packet_(need(av_packet_alloc())), sws_(need(sws_alloc_context())) {
   std::string tried;
   for (auto &name : job.encoders) {
+    if (device && name.ends_with("_qsv")) {
+      try {
+        open_video(name, device);
+        name_ = name;
+        break;
+      } catch (const std::exception &) {
+        surfaces_.reset(); // try again through memory
+      }
+    }
     try {
-      open_video(name);
+      open_video(name, nullptr);
       name_ = name;
       break;
     } catch (const std::exception &e) {
@@ -67,7 +82,33 @@ Encoder::~Encoder() {
   if (unfinished) std::filesystem::remove(std::u8string(job_.output.begin(), job_.output.end()), ignored);
 }
 
-void Encoder::open_video(const std::string &name) {
+#ifdef _WIN32
+void Encoder::share_surfaces(AVCodecContext *c, AVBufferRef *device) {
+  surfaces_.reset(need(av_hwframe_ctx_alloc(device)));
+  auto *pool = reinterpret_cast<AVHWFramesContext *>(surfaces_->data);
+  pool->format = AV_PIX_FMT_D3D11;
+  pool->sw_format = AV_PIX_FMT_NV12;
+  // Quick Sync needs whole macroblocks; the encoder crops to the real size.
+  pool->width = FFALIGN(job_.width, 16);
+  pool->height = FFALIGN(job_.height, 16);
+  pool->initial_pool_size = 20; // pictures queued here plus those the encoder holds
+  // Drivers refuse a render target array this long, so pictures are copied in on the GPU.
+  static_cast<AVD3D11VAFramesContext *>(pool->hwctx)->BindFlags = D3D11_BIND_DECODER;
+  check(av_hwframe_ctx_init(surfaces_.get()), "video surfaces");
+  AVBufferRef *raw = nullptr;
+  check(av_hwdevice_ctx_create_derived(&raw, AV_HWDEVICE_TYPE_QSV, device, 0), "Quick Sync");
+  BufferPtr qsv(raw);
+  raw = nullptr;
+  check(av_hwframe_ctx_create_derived(&raw, AV_PIX_FMT_QSV, qsv.get(), surfaces_.get(), AV_HWFRAME_MAP_READ), "Quick Sync surfaces");
+  encoder_surfaces_.reset(raw);
+  c->pix_fmt = AV_PIX_FMT_QSV;
+  c->hw_frames_ctx = need(av_buffer_ref(raw));
+}
+#else
+void Encoder::share_surfaces(AVCodecContext *, AVBufferRef *) { throw std::runtime_error("no shared surfaces on this system"); }
+#endif
+
+void Encoder::open_video(const std::string &name, AVBufferRef *device) {
   const AVCodec *codec = avcodec_find_encoder_by_name(name.c_str());
   if (!codec) throw std::runtime_error(name + ": not in this build");
   const bool planar = name == "libopenh264" || name == "libkvazaar";
@@ -92,9 +133,13 @@ void Encoder::open_video(const std::string &name) {
     c->thread_count = 0;
     av_opt_set(c->priv_data, "allow_skip_frames", "0", 0);
   }
+  // Its AVX code crashes in this Windows build of FFmpeg, also in ffmpeg.exe.
+  if (name == "libkvazaar") av_opt_set(c->priv_data, "kvazaar-params", "cpuid=0,preset=ultrafast", 0);
   if (name.ends_with("_mf")) av_opt_set(c->priv_data, "hw_encoding", "0", 0);
+  if (device) share_surfaces(c.get(), device);
   check(avcodec_open2(c.get(), codec, nullptr), name);
   video_ = std::move(c);
+  if (device) return;
   picture_.reset(need(av_frame_alloc()));
   picture_->format = video_->pix_fmt;
   picture_->width = job_.width;
@@ -120,8 +165,6 @@ void Encoder::video(const Image &img, int64_t frame) {
   check(av_frame_make_writable(picture_.get()), "cannot reuse a frame");
   picture_->colorspace = AVCOL_SPC_BT709;
   picture_->color_range = AVCOL_RANGE_MPEG;
-  picture_->color_primaries = AVCOL_PRI_BT709;
-  picture_->color_trc = AVCOL_TRC_BT709;
   if (picture_->format == AV_PIX_FMT_NV12 && img.w % 2 == 0 && img.h % 2 == 0) {
     auto row = [&](int plane, int y) { return picture_->data[plane] + ptrdiff_t(y) * picture_->linesize[plane]; };
     parallel(0, img.h / 2, [&](int a, int b) {
@@ -131,9 +174,46 @@ void Encoder::video(const Image &img, int64_t frame) {
     FramePtr in = wrap(img);
     check(sws_scale_frame(sws_.get(), picture_.get(), in.get()), "cannot convert a frame");
   }
-  picture_->pts = frame;
-  picture_->duration = 1;
-  send(video_.get(), video_stream_, picture_.get());
+  send_picture(*picture_, frame);
+}
+
+void Encoder::video(const AVFrame &f, int64_t frame) {
+  if (f.format == AV_PIX_FMT_D3D11) {
+    FramePtr mapped(need(av_frame_alloc()));
+    mapped->format = AV_PIX_FMT_QSV;
+    mapped->hw_frames_ctx = need(av_buffer_ref(encoder_surfaces_.get()));
+    check(av_hwframe_map(mapped.get(), &f, AV_HWFRAME_MAP_READ), "encoding failed: sharing a surface");
+    mapped->width = job_.width;
+    mapped->height = job_.height;
+    send_picture(*mapped, frame);
+  } else if (video_->pix_fmt == AV_PIX_FMT_NV12) {
+    FramePtr in(need(av_frame_alloc()));
+    in->format = f.format;
+    in->width = f.width;
+    in->height = f.height;
+    for (size_t i = 0; i < 2; i++) in->data[i] = f.data[i], in->linesize[i] = f.linesize[i];
+    send_picture(*in, frame); // not reference counted, so the encoder takes a copy
+  } else {
+    check(av_frame_make_writable(picture_.get()), "cannot reuse a frame");
+    // Planar encoders only differ in how colour is stored.
+    for (int y = 0; y < f.height; y++) std::copy_n(f.data[0] + ptrdiff_t(y) * f.linesize[0], f.width, picture_->data[0] + ptrdiff_t(y) * picture_->linesize[0]);
+    for (int y = 0; y < f.height / 2; y++) {
+      const uint8_t *uv = f.data[1] + ptrdiff_t(y) * f.linesize[1];
+      uint8_t *u = picture_->data[1] + ptrdiff_t(y) * picture_->linesize[1], *v = picture_->data[2] + ptrdiff_t(y) * picture_->linesize[2];
+      for (int x = 0; x < f.width / 2; x++) u[x] = uv[x * 2], v[x] = uv[x * 2 + 1];
+    }
+    send_picture(*picture_, frame);
+  }
+}
+
+void Encoder::send_picture(AVFrame &f, int64_t frame) {
+  f.colorspace = AVCOL_SPC_BT709;
+  f.color_range = AVCOL_RANGE_MPEG;
+  f.color_primaries = AVCOL_PRI_BT709;
+  f.color_trc = AVCOL_TRC_BT709;
+  f.pts = frame;
+  f.duration = 1;
+  send(video_.get(), video_stream_, &f);
 }
 
 void Encoder::audio(const std::vector<float> &pairs) {

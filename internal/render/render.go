@@ -29,13 +29,16 @@ type Progress struct {
 	FramesTotal int64  `json:"framesTotal"`
 	// Encoder is the encoder really in use.
 	Encoder string `json:"encoder,omitempty"`
-	Error   string `json:"error,omitempty"`
+	// Renderer is cpu, d3d11, or d3d11-shared if the encoder reads the GPU's pictures directly.
+	Renderer string `json:"renderer,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // Result describes a finished, verified export.
 type Result struct {
 	Output    string `json:"output"`
 	Encoder   string `json:"encoder"`
+	Renderer  string `json:"renderer"`
 	ElapsedMS int64  `json:"elapsedMs"`
 	// Note explains a change of encoder during the export.
 	Note string `json:"note,omitempty"`
@@ -151,7 +154,7 @@ func Export(ctx context.Context, p project.Project, o Options, resolve Resolver,
 		}
 		note = strings.TrimPrefix(note+"; "+filepath.Base(wanted)+" could not be written, so the export has another name", "; ")
 	}
-	return Result{Output: output, Encoder: last.Encoder, ElapsedMS: time.Since(started).Milliseconds(), Note: note, File: file}, nil
+	return Result{Output: output, Encoder: last.Encoder, Renderer: last.Renderer, ElapsedMS: time.Since(started).Milliseconds(), Note: note, File: file}, nil
 }
 
 // Frame renders the picture at one timeline position and returns it as PNG.

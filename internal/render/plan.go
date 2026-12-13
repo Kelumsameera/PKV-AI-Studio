@@ -21,6 +21,7 @@ type Options struct {
 	FPS          *project.Rational `json:"fps,omitempty" jsonschema:"frame rate, default is the project frame rate"`
 	Codec        string            `json:"codec,omitempty" jsonschema:"h264 (default) or hevc"`
 	Encoder      string            `json:"encoder,omitempty" jsonschema:"auto (default: hardware if it works, otherwise software), software, or one encoder such as h264_qsv"`
+	Renderer     string            `json:"renderer,omitempty" jsonschema:"what draws the pictures: auto (default: the GPU if it works, otherwise the CPU), cpu or d3d11"`
 	Quality      string            `json:"quality,omitempty" jsonschema:"draft, standard (default) or high"`
 	VideoBitrate int64             `json:"videoBitrate,omitempty" jsonschema:"bits per second, overrides quality"`
 	StartUS      int64             `json:"startUs,omitempty" jsonschema:"start of the exported range in microseconds"`
@@ -49,6 +50,7 @@ type plan struct {
 	StartUS      int64            `json:"startUs"`
 	Frames       int64            `json:"frames"`
 	Encoders     []string         `json:"encoders"`
+	Renderer     string           `json:"renderer"`
 	VideoBitrate int64            `json:"videoBitrate"`
 	AudioBitrate int64            `json:"audioBitrate"`
 	Assets       []planAsset      `json:"assets"`
@@ -124,6 +126,15 @@ func newPlan(p project.Project, o Options, resolve Resolver) (plan, error) {
 		out.Encoders = []string{o.Encoder}
 	default:
 		return plan{}, invalid("unknown %s encoder %q; use auto, software or one of %s", codec, o.Encoder, strings.Join(all, ", "))
+	}
+
+	switch o.Renderer {
+	case "":
+		out.Renderer = "auto"
+	case "auto", "cpu", "d3d11":
+		out.Renderer = o.Renderer
+	default:
+		return plan{}, invalid("unknown renderer %q; use auto, cpu or d3d11", o.Renderer)
 	}
 
 	bitsPerPixel, ok := map[string]float64{"draft": 0.06, "": 0.12, "standard": 0.12, "high": 0.22}[o.Quality]

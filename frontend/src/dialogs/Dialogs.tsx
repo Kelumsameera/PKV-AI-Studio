@@ -276,7 +276,7 @@ function describe(j: RenderJob) {
     case 'failed': return j.error ?? 'Failed'
     case 'done': {
       const r = j.result!
-      return `${r.file.width}×${r.file.height}, ${fpsLabel(r.file.fps)} fps, ${(r.file.sizeBytes / 1e6).toFixed(1)} MB. ${j.encoder} took ${minutes(r.elapsedMs)}${r.note ? `. ${r.note}` : ''}`
+      return `${r.file.width}×${r.file.height}, ${fpsLabel(r.file.fps)} fps, ${(r.file.sizeBytes / 1e6).toFixed(1)} MB. Drawn on the ${j.renderer === 'cpu' ? 'CPU' : 'GPU'}, encoded with ${j.encoder} in ${minutes(r.elapsedMs)}${r.note ? `. ${r.note}` : ''}`
     }
   }
 }

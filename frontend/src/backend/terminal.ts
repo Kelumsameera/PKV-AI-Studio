@@ -43,7 +43,7 @@ const OTHER: Record<string, string> = {
   'timeline inspect': 'Show tracks and clips',
   'effect list': 'List effects',
   'transition list': 'List transitions',
-  'render': 'Export the open project; flags: ' + '--file --short-side --fps --codec --encoder --quality --video-bitrate --start-us --end-us',
+  'render': 'Export the open project; flags: ' + '--file --short-side --fps --codec --encoder --renderer --quality --video-bitrate --start-us --end-us',
   'render status': 'Show exports, or one export by id',
   'render cancel': 'Cancel an export by id',
   'hardware detect': 'Show verified hardware information',
@@ -101,7 +101,7 @@ function parse(op: string, args: string[]): { operation: Operation; dryRun: bool
 
 /** Flags of the render command, which is not an editing operation. */
 const RENDER: Record<string, string> = {
-  file: 'string', shortSide: 'int', fps: 'ratio', codec: 'string', encoder: 'string', quality: 'string', videoBitrate: 'int', startUs: 'int', endUs: 'int',
+  file: 'string', shortSide: 'int', fps: 'ratio', codec: 'string', encoder: 'string', renderer: 'string', quality: 'string', videoBitrate: 'int', startUs: 'int', endUs: 'int',
 }
 
 const usage = () =>

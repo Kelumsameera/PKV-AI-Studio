@@ -19,6 +19,7 @@ struct pkv_job {
   std::atomic<int64_t> frames{0};
   pkv_state state = PKV_QUEUED;
   std::string encoder, error;
+  int32_t renderer = 0;
 
   void finish(pkv_state to, std::string why = {}) {
     std::lock_guard lock(m);
@@ -64,9 +65,10 @@ int32_t pkv_job_start(pkv_job *job) {
   guarded(job, [&] {
     job->thread = std::thread([job] {
       guarded(job, [&] {
-        pkv::Progress progress{[job](const std::string &name) {
+        pkv::Progress progress{[job](const std::string &name, bool gpu, bool shared) {
                                  std::lock_guard lock(job->m);
                                  job->encoder = name;
+                                 job->renderer = shared ? PKV_GPU_SHARED : gpu ? PKV_GPU : PKV_CPU;
                                },
                                [job](int64_t n) { job->frames = n; }};
         bool complete = pkv::run_job(job->job, job->cancelled, progress);
@@ -83,6 +85,7 @@ void pkv_job_poll(pkv_job *job, pkv_progress *out) {
   if (!job) return;
   std::lock_guard lock(job->m);
   out->state = job->state;
+  out->renderer = job->renderer;
   out->frames_done = job->frames;
   out->frames_total = job->job.frames;
   std::strncpy(out->encoder, job->encoder.c_str(), sizeof out->encoder - 1);

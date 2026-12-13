@@ -46,7 +46,7 @@ pkv-video export verify demo.mp4
 pkv-video hardware detect
 ```
 
-`render` writes H.264 or HEVC with AAC audio to MP4 or MOV. Automatic mode uses the first hardware encoder that works, then software. Every export is decoded and checked before it gets its final name, and existing files are kept unless `--overwrite` is given.
+`render` writes H.264 or HEVC with AAC audio to MP4 or MOV. Automatic mode uses the first hardware encoder that works, then software. `--renderer auto` draws with Direct3D 11 if it works, otherwise with the CPU; `cpu` and `d3d11` force one. Every export is decoded and checked before it gets its final name, and existing files are kept unless `--overwrite` is given.
 
 ## MCP
 

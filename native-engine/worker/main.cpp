@@ -31,12 +31,13 @@ int main(int argc, char **argv) {
   if (!std::getline(std::cin, line)) return 2;
 
   static const char *names[] = {"queued", "running", "done", "failed", "cancelled"};
+  static const char *drawn[] = {"", "cpu", "d3d11", "d3d11-shared"};
   static pkv_job *job;
   auto report = [] {
     pkv_progress p;
     pkv_job_poll(job, &p);
-    std::printf("{\"state\":\"%s\",\"framesDone\":%lld,\"framesTotal\":%lld,\"encoder\":%s,\"error\":%s}\n", names[p.state],
-                static_cast<long long>(p.frames_done), static_cast<long long>(p.frames_total), quoted(p.encoder).c_str(), quoted(pkv_job_error(job)).c_str());
+    std::printf("{\"state\":\"%s\",\"framesDone\":%lld,\"framesTotal\":%lld,\"encoder\":%s,\"renderer\":\"%s\",\"error\":%s}\n", names[p.state],
+                static_cast<long long>(p.frames_done), static_cast<long long>(p.frames_total), quoted(p.encoder).c_str(), drawn[p.renderer], quoted(pkv_job_error(job)).c_str());
     std::fflush(stdout);
     return p.state;
   };

@@ -51,6 +51,7 @@ func (a *app) render() *cobra.Command {
 	f.BoolVar(&overwrite, "overwrite", false, "replace an existing output file")
 	f.StringVar(&o.Codec, "codec", "h264", "h264 or hevc")
 	f.StringVar(&o.Encoder, "encoder", "auto", "auto, software, or one encoder such as h264_qsv")
+	f.StringVar(&o.Renderer, "renderer", "auto", "what draws the pictures: auto, cpu or d3d11")
 	f.StringVar(&o.Quality, "quality", "standard", "draft, standard or high")
 	f.Int64Var(&o.VideoBitrate, "video-bitrate", 0, "bits per second, overrides --quality")
 	f.Int64Var(&o.StartUS, "start-us", 0, "start of the exported range in microseconds")
@@ -87,7 +88,7 @@ func (a *app) render() *cobra.Command {
 		return a.print(c, r, func(w io.Writer) {
 			fmt.Fprintf(w, "Saved %s\n", r.Output)
 			printReport(w, r.File)
-			fmt.Fprintf(w, "encoded with %s in %.1f s\n", r.Encoder, float64(r.ElapsedMS)/1000)
+			fmt.Fprintf(w, "drawn with %s, encoded with %s in %.1f s\n", r.Renderer, r.Encoder, float64(r.ElapsedMS)/1000)
 			if r.Note != "" {
 				fmt.Fprintln(w, "note:", r.Note)
 			}

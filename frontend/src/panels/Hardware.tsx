@@ -34,7 +34,7 @@ export function HardwareTable() {
           </ul>
         </>
       )}
-      <p className="pt-2 text-dim">Exports draw on the CPU and encode with the first working encoder above. If none works, they encode on the CPU.</p>
+      <p className="pt-2 text-dim">Exports draw with Direct3D 11 and encode with the first working encoder above. If the graphics chip fails at either, the CPU does it.</p>
     </div>
   )
 }

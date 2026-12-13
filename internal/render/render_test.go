@@ -47,7 +47,7 @@ func TestPlan(t *testing.T) {
 	if got, _ = newPlan(p, Options{ShortSide: 720, FPS: &project.Rational{Num: 30000, Den: 1001}}, none); got.Width != 720 || got.Height != 1280 || got.Frames != 30 {
 		t.Fatalf("%dx%d, %d frames", got.Width, got.Height, got.Frames)
 	}
-	for name, o := range map[string]Options{"size": {ShortSide: -2}, "codec": {Codec: "av9"}, "encoder": {Encoder: "x"}, "quality": {Quality: "x"}, "range": {StartUS: 5, EndUS: 2_000_000}} {
+	for name, o := range map[string]Options{"size": {ShortSide: -2}, "codec": {Codec: "av9"}, "encoder": {Encoder: "x"}, "renderer": {Renderer: "x"}, "quality": {Quality: "x"}, "range": {StartUS: 5, EndUS: 2_000_000}} {
 		if _, err := newPlan(p, o, none); code(err) != edit.CodeInvalid {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -90,11 +90,11 @@ func TestExport(t *testing.T) {
 	p.Timeline.Tracks = []project.Track{{ID: "v", Kind: project.TrackVideo, Clips: []project.Clip{{ID: "c", AssetID: "m", DurationUS: 1_000_000}}}}
 	resolve := FilesBeside(filepath.Join(dir, "p.json"))
 	out := filepath.Join(dir, "out.mp4")
-	r, err := Export(ctx, p, Options{Encoder: "software"}, resolve, out, false, nil)
+	r, err := Export(ctx, p, Options{Encoder: "software", Renderer: "cpu"}, resolve, out, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.File.Frames != 30 || r.File.AudioCodec != "aac" || r.Encoder == "" {
+	if r.File.Frames != 30 || r.File.AudioCodec != "aac" || r.Encoder == "" || r.Renderer != "cpu" {
 		t.Errorf("%+v", r)
 	}
 	if _, err := Export(ctx, p, Options{}, resolve, out, false, nil); code(err) != edit.CodeConflict {

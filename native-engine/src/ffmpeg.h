@@ -11,6 +11,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/display.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
@@ -25,6 +26,7 @@ template <auto Free> struct Deleter {
 };
 using InputPtr = std::unique_ptr<AVFormatContext, Deleter<avformat_close_input>>;
 using CodecPtr = std::unique_ptr<AVCodecContext, Deleter<avcodec_free_context>>;
+using BufferPtr = std::unique_ptr<AVBufferRef, Deleter<av_buffer_unref>>;
 using FramePtr = std::unique_ptr<AVFrame, Deleter<av_frame_free>>;
 using PacketPtr = std::unique_ptr<AVPacket, Deleter<av_packet_free>>;
 using SwsPtr = std::unique_ptr<SwsContext, Deleter<sws_free_context>>;
@@ -48,7 +50,8 @@ template <class T> T *need(T *p) {
 /// One stream of a local media file with its persistent decoder.
 class Decoder {
 public:
-  Decoder(const std::string &path, AVMediaType type);
+  /// device, if set, decodes on the GPU when the format allows it.
+  Decoder(const std::string &path, AVMediaType type, AVBufferRef *device = nullptr);
   /// Moves to a keyframe at or before the time.
   void seek(int64_t us);
   /// The next decoded frame, or null at the end. Valid until the next call.
@@ -56,6 +59,7 @@ public:
   /// Start time of a frame, relative to the start of the file.
   int64_t time_of(const AVFrame *f) const;
   AVStream *stream() const { return stream_; }
+  bool on_device() const { return codec_->hw_device_ctx; }
   AVCodecContext *codec() const { return codec_.get(); }
 
 private:

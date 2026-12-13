@@ -96,6 +96,8 @@ Job parse_job(std::string_view text) {
   Job job;
   job.output = j["output"].str();
   job.mode = j["mode"].str();
+  job.renderer = j["renderer"].str();
+  if (job.renderer.empty()) job.renderer = "auto";
   job.width = int(j["width"].integer());
   job.height = int(j["height"].integer());
   job.fps = ratio(j["fps"], {30, 1});
@@ -106,6 +108,7 @@ Job parse_job(std::string_view text) {
   if (job.output.empty() || (job.mode != "video" && job.mode != "frame")) throw std::runtime_error("the job has no output");
   if (job.width < 16 || job.height < 16 || job.width > 8192 || job.height > 8192 || job.width % 2 || job.height % 2)
     throw std::runtime_error("unsupported output size");
+  if (job.renderer != "auto" && job.renderer != "cpu" && job.renderer != "d3d11") throw std::runtime_error("unknown renderer " + job.renderer);
   if (job.frames <= 0) throw std::runtime_error("the job has no frames");
   for (auto &e : j["encoders"].array) job.encoders.push_back(e.str());
   for (auto &a : j["assets"].array) job.assets.push_back({a["id"].str(), a["kind"].str(), a["path"].str(), a["hasAudio"].flag()});

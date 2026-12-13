@@ -62,6 +62,7 @@ struct Track {
 
 struct Job {
   std::string output, mode;
+  std::string renderer; // auto, cpu or d3d11
   int width = 0, height = 0;
   Rational fps{30, 1};
   int64_t start = 0, frames = 0;

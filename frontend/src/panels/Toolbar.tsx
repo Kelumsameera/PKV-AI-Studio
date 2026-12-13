@@ -77,7 +77,7 @@ export function Toolbar() {
         <span className="truncate font-medium">{name}</span>
         <span className={cn('truncate text-[11px] text-dim', status === 'Core offline' && 'text-danger')}>{status}</span>
       </div>
-      <Tip label={quickSync ? 'Intel Quick Sync encoding was verified with the FFmpeg executable. The native engine does not use it yet.' : checked ? 'No Quick Sync encoder passed its test' : core === 'online' ? 'Testing hardware encoders' : 'Start pkv-server to verify this computer’s hardware'}>
+      <Tip label={quickSync ? 'Intel Quick Sync encoding was verified with the FFmpeg executable. Exports use it.' : checked ? 'No Quick Sync encoder passed its test' : core === 'online' ? 'Testing hardware encoders' : 'Start pkv-server to verify this computer’s hardware'}>
         <Button onClick={() => openDialog('performance')} className={cn('max-xl:px-1.5', quickSync && 'text-teal hover:text-teal')}>
           <Cpu /><span className="max-xl:sr-only">{quickSync ? 'Quick Sync verified' : checked ? 'CPU only' : 'Hardware unverified'}</span>
         </Button>

@@ -28,6 +28,7 @@ type Job struct {
 	FramesDone  int64     `json:"framesDone"`
 	FramesTotal int64     `json:"framesTotal"`
 	Encoder     string    `json:"encoder,omitempty"`
+	Renderer    string    `json:"renderer,omitempty"`
 	Error       string    `json:"error,omitempty"`
 	Created     time.Time `json:"created"`
 	// RemainingMS estimates the time left; it is absent until there is a basis for it.
@@ -145,7 +146,7 @@ func (q *Queue) run(ctx context.Context, j *Job, p project.Project, o Options, r
 			if s.FramesDone < j.FramesDone || (first.IsZero() && s.FramesDone > 0) {
 				first, firstFrames = time.Now(), s.FramesDone
 			}
-			j.FramesDone, j.Encoder = s.FramesDone, s.Encoder
+			j.FramesDone, j.Encoder, j.Renderer = s.FramesDone, s.Encoder, s.Renderer
 			if done := s.FramesDone - firstFrames; done > 0 {
 				j.RemainingMS = int64(float64(time.Since(first).Milliseconds()) / float64(done) * float64(s.FramesTotal-s.FramesDone))
 			}
@@ -164,7 +165,7 @@ func (q *Queue) run(ctx context.Context, j *Job, p project.Project, o Options, r
 		default:
 			j.Output = exportFolder + "/" + filepath.Base(result.Output)
 			result.Output = j.Output
-			j.State, j.Encoder, j.Result = "done", result.Encoder, &result
+			j.State, j.Encoder, j.Renderer, j.Result = "done", result.Encoder, result.Renderer, &result
 		}
 	})
 }

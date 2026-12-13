@@ -47,6 +47,7 @@ export interface RenderRequest {
   fps?: Rational
   codec?: 'h264' | 'hevc'
   encoder?: string
+  renderer?: 'auto' | 'cpu' | 'd3d11'
   quality?: string
   videoBitrate?: number
   startUs?: number
@@ -61,6 +62,7 @@ export interface RenderJob {
   framesDone: number
   framesTotal: number
   encoder?: string
+  renderer?: string
   error?: string
   created: string
   remainingMs?: number

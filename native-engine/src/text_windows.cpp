@@ -1,43 +1,17 @@
 // Text through DirectWrite, which shapes whole lines, so Sinhala conjuncts and other
 // complex scripts come out correctly and missing glyphs fall back to system fonts.
+#include "com.h"
 #include "text.h"
 #include <array>
 #include <cmath>
 #include <cstdlib>
 #include <map>
-#include <stdexcept>
-#include <windows.h>
 #include <d2d1.h>
 #include <dwrite_1.h>
 #include <wincodec.h>
 
 namespace pkv {
 namespace {
-
-void check(HRESULT hr, const char *what) {
-  if (FAILED(hr)) throw std::runtime_error(std::string(what) + " failed (" + std::to_string(uint32_t(hr)) + ")");
-}
-
-template <class T> class Com {
-public:
-  Com() = default;
-  Com(const Com &) = delete;
-  Com &operator=(const Com &) = delete;
-  ~Com() { reset(); }
-  void reset() {
-    if (p_) p_->Release();
-    p_ = nullptr;
-  }
-  T **out() {
-    reset();
-    return &p_;
-  }
-  T *get() const { return p_; }
-  T *operator->() const { return p_; }
-
-private:
-  T *p_ = nullptr;
-};
 
 std::wstring wide(const std::string &s) {
   int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
@@ -56,16 +30,16 @@ public:
   DWriteText(int w, int h) : w_(w), h_(h) {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     com_ = SUCCEEDED(hr);
-    check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic_.out())), "WIC");
-    check(wic_->CreateBitmap(UINT(w), UINT(h), GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bitmap_.out()), "text bitmap");
-    check(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr, reinterpret_cast<void **>(d2d_.out())), "Direct2D");
+    must(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic_.out())), "WIC");
+    must(wic_->CreateBitmap(UINT(w), UINT(h), GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bitmap_.out()), "text bitmap");
+    must(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr, reinterpret_cast<void **>(d2d_.out())), "Direct2D");
     auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-    check(d2d_->CreateWicBitmapRenderTarget(bitmap_.get(), props, target_.out()), "Direct2D target");
+    must(d2d_->CreateWicBitmapRenderTarget(bitmap_.get(), props, target_.out()), "Direct2D target");
     target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    check(target_->CreateSolidColorBrush(D2D1::ColorF(0, 0.0f), brush_.out()), "brush");
-    check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown **>(dwrite_.out())), "DirectWrite");
+    must(target_->CreateSolidColorBrush(D2D1::ColorF(0, 0.0f), brush_.out()), "brush");
+    must(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown **>(dwrite_.out())), "DirectWrite");
     Com<IDWriteFontCollection> fonts;
-    check(dwrite_->GetSystemFontCollection(fonts.out()), "system fonts");
+    must(dwrite_->GetSystemFontCollection(fonts.out()), "system fonts");
     for (const wchar_t *name : {L"Segoe UI Variable Display", L"Segoe UI", L"Arial"}) {
       UINT32 index;
       BOOL exists = FALSE;
@@ -103,7 +77,7 @@ public:
       UINT32 n = 0;
       layout->GetClusterMetrics(nullptr, 0, &n);
       std::vector<DWRITE_CLUSTER_METRICS> clusters(n);
-      if (n) check(layout->GetClusterMetrics(clusters.data(), n, &n), "text clusters");
+      if (n) must(layout->GetClusterMetrics(clusters.data(), n, &n), "text clusters");
       double part = std::clamp(double(local) / std::min(2e6, double(duration) * 0.6), 0.0, 1.0);
       size_t shown = size_t(std::ceil(n * part)), length = 0;
       for (size_t i = 0; i < shown; i++) length += clusters[i].length;
@@ -119,10 +93,10 @@ public:
     }
     make(layout, content, t, size, spacing);
     DWRITE_TEXT_METRICS metrics;
-    check(layout->GetMetrics(&metrics), "text metrics");
+    must(layout->GetMetrics(&metrics), "text metrics");
     // The spacing after the last letter of a line is not part of what is seen.
     const double block = std::max(0.0, metrics.width - spacing * size), height = metrics.lineCount * size * 1.3, top = -height / 2 + rise;
-    check(layout->SetMaxWidth(metrics.width + 1), "text width");
+    must(layout->SetMaxWidth(metrics.width + 1), "text width");
     layout->SetTextAlignment(t.align == "left" ? DWRITE_TEXT_ALIGNMENT_LEADING : t.align == "right" ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_CENTER);
 
     target_->BeginDraw();
@@ -135,7 +109,7 @@ public:
     }
     brush_->SetColor(D2D1::ColorF(UINT32(std::strtoul(t.color.c_str() + (t.color.empty() ? 0 : 1), nullptr, 16))));
     target_->DrawTextLayout(D2D1::Point2F(float(-block / 2), float(top)), layout.get(), brush_.get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-    check(target_->EndDraw(), "drawing text");
+    must(target_->EndDraw(), "drawing text");
 
     // Tall marks and italics can leave the layout box, so the area is generous.
     const double px = block / 2 + size, py0 = top - size * 0.6, py1 = top + height + size * 0.6;
@@ -151,6 +125,7 @@ public:
     const double zoom = std::sqrt(std::abs(m.a * m.d - m.b * m.c));
     copy(layer, r);
     if (!t.background) shadow(layer, r, size * zoom);
+    revision_++;
     cached = {state, r, {}};
     cached.picture.resize(r.w(), r.h());
     for (int y = 0; y < r.h(); y++) std::copy_n(layer.row(r.y0 + y) + r.x0 * 4, size_t(r.w()) * 4, cached.picture.row(y));
@@ -158,6 +133,7 @@ public:
   }
 
   void forget(const Text &t) override { cache_.erase(&t); }
+  uint64_t revision() const override { return revision_; }
 
 private:
   struct State {
@@ -174,10 +150,10 @@ private:
 
   void make(Com<IDWriteTextLayout> &layout, const std::wstring &s, const Text &t, double size, double spacing) {
     Com<IDWriteTextFormat> format;
-    check(dwrite_->CreateTextFormat(family_.c_str(), nullptr, DWRITE_FONT_WEIGHT(t.weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, float(size), L"", format.out()), "font");
+    must(dwrite_->CreateTextFormat(family_.c_str(), nullptr, DWRITE_FONT_WEIGHT(t.weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, float(size), L"", format.out()), "font");
     // Same line grid as the preview: 1.3 em per line with the em box centred in it.
     format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, float(size * 1.3), float(size * 0.96));
-    check(dwrite_->CreateTextLayout(s.c_str(), UINT32(s.size()), format.get(), float(w_ * 0.88), float(h_ * 10), layout.out()), "text layout");
+    must(dwrite_->CreateTextLayout(s.c_str(), UINT32(s.size()), format.get(), float(w_ * 0.88), float(h_ * 10), layout.out()), "text layout");
     Com<IDWriteTextLayout1> spaced;
     if (spacing != 0 && SUCCEEDED(layout->QueryInterface(IID_PPV_ARGS(spaced.out()))))
       spaced->SetCharacterSpacing(0, float(spacing * size), 0, {0, UINT32(s.size())});
@@ -185,7 +161,7 @@ private:
 
   void copy(Image &layer, Rect r) {
     WICRect area{r.x0, r.y0, r.w(), r.h()};
-    check(bitmap_->CopyPixels(&area, UINT(layer.w) * 4, UINT((r.h() - 1) * layer.w * 4 + r.w() * 4), layer.row(r.y0) + r.x0 * 4), "reading text");
+    must(bitmap_->CopyPixels(&area, UINT(layer.w) * 4, UINT((r.h() - 1) * layer.w * 4 + r.w() * 4), layer.row(r.y0) + r.x0 * 4), "reading text");
   }
 
   void shadow(Image &layer, Rect r, double size) {
@@ -210,6 +186,7 @@ private:
   }
 
   int w_, h_;
+  uint64_t revision_ = 0;
   bool com_ = false;
   std::wstring family_ = L"Segoe UI";
   Image soft_;

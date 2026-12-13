@@ -18,6 +18,8 @@ public:
   virtual Rect draw(Image &layer, const Text &text, const Affine &m, int64_t local, int64_t duration, double &alpha) = 0;
   /// Frees what is kept for a text that will not be drawn again.
   virtual void forget(const Text &text) = 0;
+  /// Grows whenever draw made a new picture instead of reusing the last one of a text.
+  virtual uint64_t revision() const = 0;
 };
 
 std::unique_ptr<TextRenderer> make_text_renderer(int width, int height);

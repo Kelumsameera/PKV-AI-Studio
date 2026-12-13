@@ -6,7 +6,8 @@
 namespace pkv {
 
 struct Progress {
-  std::function<void(const std::string &)> encoder;
+  /// The encoder in use, and whether the GPU draws and shares its pictures with it.
+  std::function<void(const std::string &, bool gpu, bool shared)> encoder;
   std::function<void(int64_t)> frames;
 };
 

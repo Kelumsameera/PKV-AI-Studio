@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define PKV_ABI_VERSION 1
+#define PKV_ABI_VERSION 2
 
 typedef struct pkv_job pkv_job;
 
@@ -33,9 +33,15 @@ typedef enum {
   PKV_CANCELLED = 4
 } pkv_state;
 
+typedef enum {
+  PKV_CPU = 1,
+  PKV_GPU = 2,       /* drawn with Direct3D 11, read back for the encoder */
+  PKV_GPU_SHARED = 3 /* drawn with Direct3D 11 into surfaces the encoder reads */
+} pkv_renderer;
+
 typedef struct {
   int32_t state; /* pkv_state */
-  int32_t reserved;
+  int32_t renderer; /* pkv_renderer, or 0 until the encoder has opened */
   int64_t frames_done;
   int64_t frames_total;
   char encoder[32]; /* the encoder really in use; empty until it has opened */
