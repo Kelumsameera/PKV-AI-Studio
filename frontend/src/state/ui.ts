@@ -5,7 +5,7 @@ export type DialogName =
   | 'mcp' | 'shortcuts' | 'templates' | 'preferences' | 'about'
 export type Profile = 'low' | 'balanced' | 'high' | 'custom'
 export type LibraryTab =
-  | 'media' | 'audio' | 'text' | 'captions' | 'effects' | 'transitions' | 'filters' | 'stickers' | 'motion' | 'templates' | 'ai'
+  | 'media' | 'audio' | 'text' | 'captions' | 'effects' | 'transitions' | 'filters' | 'stickers' | 'motion' | 'templates'
 
 export interface Performance {
   previewHeight: number
@@ -22,6 +22,11 @@ interface Saved {
   layout: { left: number; right: number; timeline: number; terminal: number; assistant: number }
   welcomeOnStart: boolean
   snapping: boolean
+  /** Trims and deletions move later clips to close or make room. */
+  ripple: boolean
+  /** Replaces the paused preview with the frame the engine draws. */
+  exactStills: boolean
+  proxies: boolean
 }
 
 interface Ui extends Saved {
@@ -29,6 +34,7 @@ interface Ui extends Saved {
   library: LibraryTab
   assistantOpen: boolean
   terminalOpen: boolean
+  mixerOpen: boolean
   zoom: number // timeline pixels per second
   safeAreas: boolean
   backdrop: string
@@ -49,6 +55,9 @@ const initial: Saved = {
   layout: { left: 330, right: 300, timeline: 300, terminal: 210, assistant: 320 },
   welcomeOnStart: false,
   snapping: true,
+  ripple: false,
+  exactStills: true,
+  proxies: true,
 }
 const keys = Object.keys(initial) as (keyof Saved)[]
 
@@ -71,6 +80,7 @@ export const useUi = create<Ui>((set) => ({
   library: 'media',
   assistantOpen: false,
   terminalOpen: false,
+  mixerOpen: false,
   zoom: 34,
   safeAreas: false,
   backdrop: '#000000',

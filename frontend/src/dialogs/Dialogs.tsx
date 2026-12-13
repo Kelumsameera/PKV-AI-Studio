@@ -1,12 +1,12 @@
 import { Clapperboard, FilePlus2, FolderOpen, LayoutTemplate } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { api, fileName, type ProjectFile, type RenderJob } from '@/backend/api'
+import { api, fileName, type ProjectFile, type Provider, type RenderJob } from '@/backend/api'
 import { Button, cn, Field, Modal, Note, NumberInput, Select, Switch, TextInput } from '@/components/ui'
 import { emptyProject, TEMPLATES } from '@/dev/demo'
 import { fpsLabel, projectEnd, timecode } from '@/model/time'
 import type { Rational, Settings } from '@/model/types'
 import { HardwareTable } from '@/panels/Hardware'
-import { PROVIDERS } from '@/panels/Assistant'
+import { ProviderForm } from '@/panels/Assistant'
 import { errorText, useEditor } from '@/state/editor'
 import { customize, openDialog, performanceOf, PROFILES, useUi, type DialogName, type Profile } from '@/state/ui'
 import { transport } from '@/state/transport'
@@ -360,12 +360,18 @@ function Performance() {
   )
 }
 
-const Providers = () => (
-  <Modal title="AI providers" onClose={close}>
-    <Note tone="warn">Provider connections are not built yet. Keys will be stored by the PKV core in Windows secure storage, never in this interface, so there is no key field here.</Note>
-    <div className="pt-2">{PROVIDERS.map((p) => <Field key={p.value} label={p.label} hint={p.value === 'ollama' ? 'Local models, no key needed' : undefined}><span className={p.value === 'rules' ? 'text-teal' : 'text-dim'}>{p.value === 'rules' ? 'Available' : 'Not connected'}</span></Field>)}</div>
-  </Modal>
-)
+function Providers() {
+  const [list, setList] = useState<Provider[]>()
+  const [error, setError] = useState('')
+  useEffect(() => void api.providers().then(setList, (e) => setError(errorText(e))), [])
+  return (
+    <Modal title="AI providers" onClose={close}>
+      <p className="text-dim">A model only proposes edits. Nothing changes until you approve its plan. Keys are encrypted for your Windows account by the PKV core and never shown here again.</p>
+      {error && <Note tone="warn">{error}</Note>}
+      {list?.map((p) => <ProviderForm key={p.id} provider={p} onSaved={(next) => setList((all) => all?.map((x) => (x.id === next.id ? next : x)))} />)}
+    </Modal>
+  )
+}
 
 const CONFIG = {
   'Claude Code': `claude mcp add pkv-ai-studio -- "$env:LOCALAPPDATA\\PKV-AI-Studio\\Build\\pkv-mcp.exe" --workspace "$env:LOCALAPPDATA\\PKV-AI-Studio\\Projects"`,
@@ -431,6 +437,9 @@ function Preferences() {
     <Modal title="Preferences" onClose={close}>
       {row('Theme', <Select label="Theme" className="w-32" value={ui.theme} onChange={(v) => useUi.setState({ theme: v as 'dark' | 'light' })} options={[{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }]} />)}
       {row('Timeline snapping', <Switch label="Timeline snapping" checked={ui.snapping} onChange={(snapping) => useUi.setState({ snapping })} />)}
+      {row('Ripple editing', <Switch label="Ripple editing" checked={ui.ripple} onChange={(ripple) => useUi.setState({ ripple })} />)}
+      {row('Engine frame when paused', <Switch label="Engine frame when paused" checked={ui.exactStills} onChange={(exactStills) => useUi.setState({ exactStills })} />)}
+      {row('Preview copies of videos above 720p', <Switch label="Preview copies of videos above 720p" checked={ui.proxies} onChange={(proxies) => useUi.setState({ proxies })} />)}
       {row('Show welcome screen at startup', <Switch label="Show welcome screen at startup" checked={ui.welcomeOnStart} onChange={(welcomeOnStart) => useUi.setState({ welcomeOnStart })} />)}
       {row('Panel sizes', <Button variant="outline" onClick={() => useUi.setState({ layout: { left: 330, right: 300, timeline: 300, terminal: 210, assistant: 320 } })}>Reset layout</Button>)}
       {row('Demo project', <Button variant="outline" onClick={reset}>Restore demo</Button>, 'Opens the original Island Journey project')}
@@ -444,7 +453,7 @@ const About = () => (
     <div className="space-y-2">
       <p>PKV AI Studio by PKV TECHNOLOGIES, development build 0.1.0.</p>
       <p className="text-dim">Working now: timeline editing, browser preview, and saved projects through the Go core.</p>
-      <p className="text-dim">Not built yet: the native render engine, export, AI providers and AI analysis.</p>
+      <p className="text-dim">Not built yet: speech recognition, scene detection and background removal.</p>
     </div>
   </Modal>
 )

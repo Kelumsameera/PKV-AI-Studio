@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
+	"pkv-ai-studio/internal/assistant"
 	"pkv-ai-studio/internal/render"
 	"pkv-ai-studio/internal/workspace"
 )
@@ -30,7 +32,8 @@ func TestAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := New(paths, render.NewQueue(paths), "tok", []string{"http://127.0.0.1:5173"})
+	h := New(Options{Paths: paths, Renders: render.NewQueue(paths), Assistant: assistant.New(dir), Token: "tok", Origins: []string{"http://127.0.0.1:5173"},
+		UI: fstest.MapFS{"index.html": {Data: []byte("ui")}}, LaunchKey: "once"})
 	const json = "application/json"
 	for _, tc := range []struct {
 		name, method, url, body string
@@ -53,6 +56,17 @@ func TestAPI(t *testing.T) {
 		{"upload again", "PUT", "/api/uploads/a.txt", "data", nil, 200},
 		{"upload escape", "PUT", "/api/uploads/..%5Cx.txt", "data", nil, 422},
 		{"upload stream name", "PUT", "/api/uploads/a.txt:b", "data", nil, 422},
+		{"captions", "GET", "/api/projects/p.json/captions?format=srt", "", nil, 200},
+		{"captions format", "GET", "/api/projects/p.json/captions?format=exe", "", nil, 422},
+		{"interface", "GET", "/", "", map[string]string{"Authorization": ""}, 200},
+		{"interface rebinding", "GET", "http://evil.test/", "", nil, 403},
+		{"launch with wrong key", "GET", "/launch?key=x", "", nil, 403},
+		{"launch", "GET", "/launch?key=once", "", nil, 303},
+		{"launch again", "GET", "/launch?key=once", "", nil, 403},
+		{"cookie", "GET", "/api/health", "", map[string]string{"Authorization": "", "Cookie": "pkv_session=tok"}, 200},
+		{"wrong cookie", "GET", "/api/health", "", map[string]string{"Authorization": "", "Cookie": "pkv_session=no"}, 401},
+		{"unknown provider", "PUT", "/api/assistant/providers/x", `{"model":"m"}`, map[string]string{"Content-Type": json}, 422},
+		{"key sent in clear", "PUT", "/api/assistant/providers/openai", `{"endpoint":"http://example.com"}`, map[string]string{"Content-Type": json}, 422},
 		{"media outside workspace", "GET", "/api/projects/evil.json/media/s", "", nil, 403},
 	} {
 		url := tc.url

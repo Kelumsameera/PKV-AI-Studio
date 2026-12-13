@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"pkv-ai-studio/internal/media"
+	"pkv-ai-studio/internal/proc"
 	"pkv-ai-studio/internal/project"
 )
 
@@ -39,7 +40,7 @@ func Verify(ctx context.Context, path string) (Report, error) {
 		return r, err
 	}
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, ffprobe, append([]string{"-v", "error", "-show_streams", "-show_format", "-of", "json"}, media.SafeInput(path)...)...)
+	cmd := proc.Quiet(exec.CommandContext(ctx, ffprobe, append([]string{"-v", "error", "-show_streams", "-show_format", "-of", "json"}, media.SafeInput(path)...)...))
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
@@ -100,7 +101,7 @@ func (r *Report) decode(ctx context.Context, path string) error {
 	if r.AudioCodec != "" {
 		args = append(args, "-map", "0:a:0", "-af", "volumedetect")
 	}
-	cmd := exec.CommandContext(ctx, ffmpeg, append(args, "-f", "null", "-")...)
+	cmd := proc.Quiet(exec.CommandContext(ctx, ffmpeg, append(args, "-f", "null", "-")...))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

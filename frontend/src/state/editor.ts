@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { api, ApiError, fromCore, type Hardware, type RenderJob, type RenderRequest } from '@/backend/api'
+import { api, ApiError, type AiPlan, fromCore, proxied, type ProxyState, type Hardware, type RenderJob, type RenderRequest } from '@/backend/api'
 import { demoProject } from '@/dev/demo'
 import { applyOps, newId } from '@/model/ops'
 import { projectEnd } from '@/model/time'
@@ -37,6 +37,13 @@ interface Editor {
   run: (ops: Operation[], label: string, merge?: string) => Promise<boolean>
   undo: () => Promise<void>
   redo: () => Promise<void>
+  /** Applies an approved AI plan as one undoable edit. */
+  applyPlan: (plan: AiPlan) => Promise<void>
+  /** Saves edits that are still waiting, so the core sees the current project. */
+  settle: () => Promise<boolean>
+  /** Preview copies of large videos in the open project. */
+  proxies: ProxyState[]
+  syncProxies: (create: boolean) => Promise<void>
   open: (project: Project, source: Source) => void
   openCore: (file: string) => Promise<void>
   /** Copies the open demo project, with its media, into a project file. */
@@ -58,6 +65,7 @@ let queue: Promise<unknown> = Promise.resolve()
 // A slider drag on a core project shows at once and is saved as one edit when it pauses.
 let pending: { key: string; ops: Operation[]; label: string; timer: number } | undefined
 const MERGE_MS = 350
+const LAST = 'pkv.last-project'
 
 function restore(): Project {
   try {
@@ -145,8 +153,14 @@ export const useEditor = create<Editor>((set, get) => {
     core: 'checking',
     engine: false,
     log: [],
+    proxies: [],
 
-    select: (selection) => set({ selection }),
+    select: (ids) => {
+      // Selecting one clip of a group selects all of it.
+      const clips = get().project.tracks.flatMap((t) => t.clips)
+      const groups = new Set(clips.filter((c) => c.group && ids.includes(c.id)).map((c) => c.group))
+      set({ selection: groups.size ? [...ids, ...clips.filter((c) => groups.has(c.group) && !ids.includes(c.id)).map((c) => c.id)] : ids })
+    },
 
     run: async (ops, label, merge) => {
       const { source, notify, addLog } = get()
@@ -191,8 +205,33 @@ export const useEditor = create<Editor>((set, get) => {
       if (step) set({ project: step.project, past: [...past, { project, label: step.label }], future: future.slice(1) })
     },
 
+    settle: () => flush(),
+    syncProxies: async (create) => {
+      const { source } = get()
+      if (source.kind !== 'core') return set({ proxies: [] })
+      const proxies = await api.proxies(source.file, create)
+      if (get().source !== source) return
+      const before = proxied.size
+      for (const p of proxies) if (p.state === 'ready') proxied.add(`${source.file}/${p.assetId}`)
+      set((s) => ({
+        proxies,
+        ...(proxied.size !== before && { project: { ...s.project, assets: s.project.assets.map((a) => (a.url ? { ...a, url: api.mediaUrl(source.file, a.id) } : a)) } }),
+      }))
+    },
+    applyPlan: async (plan) => {
+      const { source, addLog } = get()
+      if (source.kind !== 'core') throw new Error('save the project as a file first')
+      await flush()
+      await serial(async () => {
+        await api.applyPlan(source.file, plan.id)
+        await reload(source.file)
+      })
+      addLog(`AI plan applied: ${plan.summary || plan.prompt}`)
+    },
+
     open: (project, source) => {
       void flush()
+      localStorage.setItem(LAST, source.kind === 'core' ? source.file : '')
       transport.pause()
       transport.seek(0)
       // Both demo projects share one browser slot, so replacing one stays undoable.
@@ -226,11 +265,14 @@ export const useEditor = create<Editor>((set, get) => {
         const { path } = await api.upload(new File([media], a.name))
         ops.push({ op: 'media.import', params: { id: a.id, path } })
       }
+      const { markers = [] } = project
       for (const { clips, id, kind, name, muted, hidden, solo, locked } of project.tracks) {
         ops.push({ op: 'track.add', params: { id, kind, name } })
         for (const clip of clips) ops.push({ op: 'clip.insert', params: { trackId: id, clip } })
         ops.push({ op: 'track.update', params: { trackId: id, muted, hidden, solo, locked } })
       }
+      for (const { id, audio } of project.tracks) if (audio) ops.push({ op: 'track.audio', params: { trackId: id, ...audio } })
+      for (const m of markers) ops.push({ op: 'marker.add', params: { ...m } })
       await api.create(file, name, project.settings)
       if (ops.length) await api.edit(file, ops, 0)
       await get().openCore(file)
@@ -278,8 +320,12 @@ export const useEditor = create<Editor>((set, get) => {
     checkCore: async () => {
       try {
         const { renderEngine } = await api.health()
+        const first = get().core === 'checking'
         if (get().core !== 'online') get().addLog('Connected to the PKV core API')
         set({ core: 'online', engine: renderEngine })
+        // Carry on with the project from last time; every edit to it was saved as it was made.
+        const last = localStorage.getItem(LAST)
+        if (first && last && get().source.kind === 'demo') await get().openCore(last).catch(() => localStorage.removeItem(LAST))
         if (!get().hardware) set({ hardware: await api.hardware() })
       } catch {
         set({ core: 'offline', engine: false })

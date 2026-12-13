@@ -14,6 +14,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"pkv-ai-studio/internal/api"
+	"pkv-ai-studio/internal/assistant"
+	"pkv-ai-studio/internal/proxy"
 	"pkv-ai-studio/internal/render"
 	"pkv-ai-studio/internal/workspace"
 )
@@ -46,7 +48,9 @@ func main() {
 			fmt.Printf("PKV API on http://%s, workspace %s\n", l.Addr(), paths.Root())
 			renders := render.NewQueue(paths)
 			defer renders.Close()
-			return api.Serve(c.Context(), l, api.New(paths, renders, token, origins))
+			proxies := proxy.New(filepath.Join(data, "Proxies"))
+			defer proxies.Close()
+			return api.Serve(c.Context(), l, api.New(api.Options{Paths: paths, Renders: renders, Assistant: assistant.New(data), Proxies: proxies, Token: token, Origins: origins}))
 		}}
 	c.Flags().StringVar(&dir, "workspace", filepath.Join(data, "Projects"), "directory containing project files")
 	c.Flags().StringVar(&tokenFile, "token-file", filepath.Join(data, "api-token"), "where to write the access token")

@@ -1,11 +1,11 @@
 import { stepFrames, toggleFullscreen } from '@/preview/Preview'
-import { copySelected, deleteSelected, duplicateSelected, paste, pickFiles, splitAtPlayhead, trimToPlayhead } from './commands'
+import { addMarker, copySelected, groupSelected, ungroupSelected, deleteSelected, duplicateSelected, paste, pickFiles, splitAtPlayhead, trimToPlayhead } from './commands'
 import { useEditor } from './editor'
 import { transport } from './transport'
 import { openDialog, useUi } from './ui'
 
 const zoom = (factor: number) => useUi.setState((s) => ({ zoom: Math.min(400, Math.max(2, s.zoom * factor)) }))
-const toggle = (key: 'snapping' | 'safeAreas' | 'terminalOpen' | 'assistantOpen') => useUi.setState((s) => ({ [key]: !s[key] }))
+const toggle = (key: 'snapping' | 'ripple' | 'mixerOpen' | 'safeAreas' | 'terminalOpen' | 'assistantOpen') => useUi.setState((s) => ({ [key]: !s[key] }))
 
 /** Key names are written as shown to the user and matched the same way. */
 export const SHORTCUTS: { keys: string; label: string; run: () => void }[] = [
@@ -30,6 +30,10 @@ export const SHORTCUTS: { keys: string; label: string; run: () => void }[] = [
   { keys: 'Ctrl+I', label: 'Import media', run: () => void pickFiles() },
   { keys: 'Ctrl+E', label: 'Export', run: () => openDialog('export') },
   { keys: 'N', label: 'Toggle snapping', run: () => toggle('snapping') },
+  { keys: 'R', label: 'Toggle ripple editing', run: () => toggle('ripple') },
+  { keys: 'M', label: 'Add marker at playhead', run: addMarker },
+  { keys: 'Ctrl+G', label: 'Group clips', run: groupSelected },
+  { keys: 'Ctrl+Shift+G', label: 'Ungroup clips', run: ungroupSelected },
   { keys: 'G', label: 'Toggle safe areas', run: () => toggle('safeAreas') },
   { keys: 'F', label: 'Fullscreen preview', run: () => void toggleFullscreen() },
   { keys: '=', label: 'Zoom timeline in', run: () => zoom(1.4) },

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"pkv-ai-studio/internal/media"
+	"pkv-ai-studio/internal/proc"
 )
 
 // System describes the machine as reported by the operating system.
@@ -70,8 +71,8 @@ func Detect(ctx context.Context) (Report, error) {
 func probe(ctx context.Context, ffmpeg, encoder string) string {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30",
-		"-frames:v", "15", "-pix_fmt", "nv12", "-c:v", encoder, "-f", "null", "-")
+	cmd := proc.Quiet(exec.CommandContext(ctx, ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30",
+		"-frames:v", "15", "-pix_fmt", "nv12", "-c:v", encoder, "-f", "null", "-"))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()

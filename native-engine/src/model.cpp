@@ -170,7 +170,9 @@ Job parse_job(std::string_view text) {
   for (auto &e : j["encoders"].array) job.encoders.push_back(e.str());
   for (auto &a : j["assets"].array) job.assets.push_back({a["id"].str(), a["kind"].str(), a["path"].str(), a["hasAudio"].flag()});
   for (auto &t : j["tracks"].array) {
-    Track track{t["kind"].str(), t["hidden"].flag(), t["audible"].flag(), {}};
+    Track track{t["kind"].str(), t["hidden"].flag(), t["audible"].flag(), {}, t["id"].str(), {}};
+    const Json &a = t["audio"];
+    track.audio = {a["gainDb"].num(), a["lowDb"].num(), a["midDb"].num(), a["highDb"].num(), a["compress"].num(), a["duckUnder"].str(), a["duckDb"].num()};
     for (auto &c : t["clips"].array) track.clips.push_back(parse_clip(c, job.assets));
     std::stable_sort(track.clips.begin(), track.clips.end(), [](auto &a, auto &b) { return a.start < b.start; });
     job.tracks.push_back(std::move(track));

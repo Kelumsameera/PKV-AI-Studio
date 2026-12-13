@@ -1,13 +1,14 @@
 import {
-  AudioLines, Blend, Captions, Clapperboard, FileUp, Film, Folder, Image, LayoutTemplate, Palette, Plus, Search, Shapes, Sparkles, Sticker, Trash2, Type, WandSparkles, type LucideIcon,
+  AudioLines, Blend, Captions, Clapperboard, FileDown, FileUp, Film, Folder, Image, LayoutTemplate, Palette, Plus, Search, Shapes, Sticker, Trash2, Type, WandSparkles, type LucideIcon,
 } from 'lucide-react'
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { api } from '@/backend/api'
 import { Button, cn, ContextMenu, IconButton, Note, TextInput } from '@/components/ui'
 import { TEMPLATES } from '@/dev/demo'
 import { EFFECTS, FILTERS, MOTION_PRESETS, STICKERS, TEXT_PRESETS, TRANSITIONS, type TextPreset } from '@/model/catalog'
 import { endOf, shortTime } from '@/model/time'
 import type { Asset } from '@/model/types'
-import { addAsset, addCaption, addText, applyFilter, applyTransition, pickFiles, toggleEffect } from '@/state/commands'
+import { addAsset, addCaption, addText, applyFilter, applyTransition, importCaptions, pickFiles, toggleEffect } from '@/state/commands'
 import { draggable } from '@/state/drag'
 import { useEditor } from '@/state/editor'
 import { transport } from '@/state/transport'
@@ -26,7 +27,6 @@ const TABS: { id: LibraryTab; label: string; icon: LucideIcon }[] = [
   { id: 'stickers', label: 'Stickers', icon: Sticker },
   { id: 'motion', label: 'Motion', icon: Shapes },
   { id: 'templates', label: 'Templates', icon: LayoutTemplate },
-  { id: 'ai', label: 'AI tools', icon: Sparkles },
 ]
 
 export function Library() {
@@ -55,7 +55,7 @@ export function Library() {
       </nav>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-line px-2">
-          {tab === 'ai' || tab === 'captions' ? (
+          {tab === 'captions' ? (
             <span className="flex-1 px-1 font-medium">{current.label}</span>
           ) : (
             <label className="relative flex-1">
@@ -126,8 +126,6 @@ function Content({ tab, query }: { tab: LibraryTab; query: string }) {
       )
     case 'templates':
       return <Templates query={query} />
-    case 'ai':
-      return <AiTools />
   }
 }
 
@@ -185,6 +183,10 @@ const EFFECT_STYLE: Record<string, React.CSSProperties> = {
   mirror: { transform: 'scaleX(-1)' },
   letterbox: { borderBlock: '9px solid #000' },
   shake: { transform: 'rotate(-3deg) scale(1.15)' },
+  handheld: { transform: 'rotate(2deg) scale(1.1) translate(3px,2px)' },
+  sharpen: { filter: 'contrast(1.5) saturate(1.2)' },
+  flare: { backgroundImage: 'radial-gradient(circle at 30% 25%,#fffbe8 0 4px,#ffb873aa 12px,transparent 45px),radial-gradient(circle at 66% 70%,#8fd0b455 0 9px,transparent 10px),linear-gradient(170deg,#2c4c8c,#f59a5b 58%,#1f3a35)' },
+  rgb: { backgroundImage: 'radial-gradient(circle at 64% 38%,#f00a 0 7px,transparent 8px),radial-gradient(circle at 72% 38%,#00fa 0 7px,transparent 8px),linear-gradient(170deg,#2c4c8c 10%,#f59a5b 58%,#1f3a35 59%)' },
 }
 const EffectSwatch = ({ id }: { id: string }) => {
   const extra = { grain: 'repeating-conic-gradient(#0005 0 25%,transparent 0 50%) 0 0/3px 3px,', pixelate: 'repeating-conic-gradient(#fff3 0 25%,transparent 0 50%) 0 0/16px 16px,' }[id] ?? ''
@@ -198,6 +200,10 @@ function TransitionIcon({ type }: { type: string }) {
   const bg: Record<string, string> = {
     'dissolve': `linear-gradient(90deg,${a} 15%,${b} 85%)`,
     'fade-black': `linear-gradient(90deg,${a},#000 50%,${b})`,
+    'fade-white': `linear-gradient(90deg,${a},#fff 38% 62%,${b})`,
+    'blur': `radial-gradient(circle at 35% 50%,${b},transparent 45%),radial-gradient(circle at 70% 45%,${b},transparent 40%),${a}`,
+    'zoom-out': `linear-gradient(${a},${a}) center/45% 45% no-repeat,${b}`,
+    'spin': `conic-gradient(from 20deg,${a} 25%,${b} 25% 50%,${a} 50% 75%,${b} 75%)`,
     'flash': `linear-gradient(90deg,${a},#fff 50%,${b})`,
     'burn': `linear-gradient(90deg,${a},#ff9a3d 42%,#ffd9a0 50%,#ff5a2a 60%,${b})`,
     'wipe': `linear-gradient(90deg,${b} 50%,${a} 50%)`,
@@ -337,18 +343,31 @@ function Poster({ asset }: { asset: Asset }) {
   )
 }
 
+function download(url: string, name: string) {
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+}
+
 function CaptionList() {
   const tracks = useEditor((s) => s.project.tracks)
   const selection = useEditor((s) => s.selection)
+  const file = useEditor((s) => (s.source.kind === 'core' ? s.source.file : undefined))
   const { run, select } = useEditor.getState()
   const captions = tracks.filter((t) => t.kind === 'caption').flatMap((t) => t.clips).sort((a, b) => a.startUs - b.startUs)
   return (
     <Scroll>
-      <div className="flex gap-1.5 pb-2">
-        <Button variant="outline" className="flex-1" onClick={() => void addCaption()}><Plus />Add caption</Button>
-        <Button variant="outline" className="flex-1" disabled title="Needs the Python speech recognition worker, which is not built yet">Auto captions</Button>
+      <div className="grid grid-cols-2 gap-1.5 pb-2">
+        <Button variant="outline" onClick={() => void addCaption()}><Plus />Add caption</Button>
+        <Button variant="outline" disabled={!file} onClick={importCaptions}><FileUp />Import file</Button>
+        {(['srt', 'vtt'] as const).map((format) => (
+          <Button key={format} variant="outline" disabled={!file || !captions.length} onClick={() => download(api.captionsUrl(file!, format), `${file!.replace(/\.json$/i, '')}.${format}`)}>
+            <FileDown />Save {format.toUpperCase()}
+          </Button>
+        ))}
       </div>
-      <Note>Automatic captions need the local speech recognition worker, which is not connected yet. You can write and time captions by hand.</Note>
+      <Note>{file ? 'Write captions here, or import them. Speech recognition is not built yet.' : 'Save the project as a file to import or save SRT and VTT subtitles.'}</Note>
       <ol className="space-y-1.5 pt-2">
         {captions.map((c) => (
           <li key={c.id} className={cn('rounded border bg-raised p-1.5', selection.includes(c.id) ? 'border-accent' : 'border-line')}>
@@ -383,26 +402,3 @@ function Templates({ query }: { query: string }) {
   )
 }
 
-const AI_TOOLS = [
-  ['Auto captions', 'Faster Whisper speech recognition'],
-  ['Scene detection', 'Splits footage at shot changes'],
-  ['Smart reframe', 'Follows the subject in vertical video'],
-  ['Background removal', 'Local segmentation model'],
-  ['Beat sync', 'Cuts clips on musical beats'],
-  ['Noise reduction', 'Cleans recorded speech'],
-]
-
-const AiTools = () => (
-  <Scroll>
-    <Note tone="warn">These tools need the Python AI worker, which is not connected yet. They are listed so you can see what is planned.</Note>
-    <ul className="py-2">
-      {AI_TOOLS.map(([name, detail]) => (
-        <li key={name} className="flex items-center gap-2 border-b border-line py-2">
-          <span className="flex-1"><span className="block">{name}</span><span className="block text-[11px] text-dim">{detail}</span></span>
-          <span className="shrink-0 text-[11px] text-warn">Not connected</span>
-        </li>
-      ))}
-    </ul>
-    <Button variant="outline" className="w-full" onClick={() => useUi.setState({ assistantOpen: true })}><Sparkles />Open the assistant</Button>
-  </Scroll>
-)

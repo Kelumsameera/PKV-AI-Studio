@@ -154,6 +154,11 @@ func init() {
 			return nil, err
 		}
 		s.Timeline.Tracks = slices.DeleteFunc(s.Timeline.Tracks, func(t project.Track) bool { return t.ID == p.TrackID })
+		for i := range s.Timeline.Tracks {
+			if a := s.Timeline.Tracks[i].Audio; a != nil && a.DuckUnder == p.TrackID {
+				a.DuckUnder = ""
+			}
+		}
 		return nil, nil
 	})
 }

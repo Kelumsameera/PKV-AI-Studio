@@ -1,5 +1,5 @@
 // Client for the Go core's loopback API.
-import type { Clip, Operation, Project, Props, Rational, Settings, Track } from '@/model/types'
+import type { Clip, Marker, Operation, Project, Props, Rational, Settings, Track } from '@/model/types'
 
 export interface CoreProject {
   schemaVersion: number
@@ -10,7 +10,7 @@ export interface CoreProject {
     id: string; kind: 'video' | 'audio' | 'image' | 'offline'; path?: string; durationUs?: number
     width?: number; height?: number; fps?: Rational; hasAudio?: boolean
   }[]
-  timeline: { tracks: (Omit<Track, 'name' | 'clips'> & { name?: string; clips: (Clip & { mask?: Props['mask'] })[] })[] }
+  timeline: { markers?: Marker[]; tracks: (Omit<Track, 'name' | 'clips'> & { name?: string; clips: (Clip & { mask?: Props['mask'] })[] })[] }
 }
 
 export interface Hardware {
@@ -71,6 +71,54 @@ export interface RenderJob {
     note?: string
     file: { durationUs: number; sizeBytes: number; videoCodec: string; width: number; height: number; fps: Rational; frames: number; audioCodec?: string; peakDb?: number }
   }
+}
+
+export interface ProxyState {
+  assetId: string
+  state: 'queued' | 'making' | 'ready' | 'failed'
+  error?: string
+}
+/** Assets, as file/asset, whose preview uses a smaller copy. */
+export const proxied = new Set<string>()
+
+export interface Provider {
+  id: string
+  name: string
+  endpoint?: string
+  model?: string
+  needsKey: boolean
+  hasKey: boolean
+  local: boolean
+}
+
+export interface AiPlan {
+  id: string
+  revision: number
+  provider: string
+  model: string
+  prompt: string
+  summary: string
+  steps: { label: string; operations: Operation[] }[]
+  unavailable: string[]
+  usage: { input: number; output: number }
+  attempts: number
+  elapsedMs: number
+}
+export interface AiEvent {
+  type: 'attempt' | 'text' | 'plan' | 'error'
+  text?: string
+  attempt?: number
+  plan?: AiPlan
+}
+export interface AiEntry {
+  time: string
+  provider: string
+  model: string
+  prompt: string
+  summary: string
+  operations: Operation[]
+  revision?: number
+  error?: string
 }
 
 export class ApiError extends Error {
@@ -134,7 +182,27 @@ export const api = {
   cancelRender: (id: string) => call<RenderJob>('POST', `/renders/${encodeURIComponent(id)}/cancel`),
   renderUrl: (id: string) => `/api/renders/${encodeURIComponent(id)}/file`,
   frameUrl: (file: string, atUs: number, shortSide: number, revision: number) => `/api${at(file)}/frame?atUs=${Math.round(atUs)}&shortSide=${shortSide}&r=${revision}`,
-  mediaUrl: (file: string, asset: string) => `/api${at(file)}/media/${encodeURIComponent(asset)}`,
+  providers: () => call<Provider[]>('GET', '/assistant/providers'),
+  configureProvider: (id: string, change: { endpoint?: string; model?: string; key?: string }) => call<Provider>('PUT', `/assistant/providers/${id}`, change),
+  models: (id: string) => call<string[] | null>('GET', `/assistant/providers/${id}/models`),
+  aiHistory: (file: string) => call<AiEntry[]>('GET', `${at(file)}/assistant/history`),
+  applyPlan: (file: string, id: string) => call<Outcome>('POST', `${at(file)}/assistant/plans/${id}/apply`),
+  /** Streams a model's work on a plan. Aborting stops the model. */
+  plan: async (file: string, ask: { provider: string; prompt: string; selection: string[]; playheadUs: number }, onEvent: (e: AiEvent) => void, signal: AbortSignal) => {
+    const res = await fetch(`/api${at(file)}/assistant/plans`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ask), signal })
+    if (!res.ok || !res.body) throw new ApiError('failed', (await res.json().catch(() => null))?.error?.message ?? 'the PKV core is not running')
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+    for (let rest = ''; ; ) {
+      const { done, value } = await reader.read()
+      const lines = (rest + (value ?? '')).split('\n')
+      rest = done ? '' : lines.pop()!
+      for (const line of lines) if (line.trim()) onEvent(JSON.parse(line) as AiEvent)
+      if (done) return
+    }
+  },
+  captionsUrl: (file: string, format: 'srt' | 'vtt') => `/api${at(file)}/captions?format=${format}`,
+  proxies: (file: string, create: boolean) => call<ProxyState[]>(create ? 'POST' : 'GET', `${at(file)}/proxies`),
+  mediaUrl: (file: string, asset: string) => `/api${at(file)}/media/${encodeURIComponent(asset)}${proxied.has(`${file}/${asset}`) ? '?proxy' : ''}`,
 }
 
 /** Converts a core project to the editor's shape. */
@@ -145,6 +213,7 @@ export function fromCore(file: string, core: CoreProject): Project {
   }))
   return {
     name: core.name, revision: core.revision, settings: core.settings, assets,
+    markers: core.timeline.markers,
     tracks: core.timeline.tracks.map((t) => ({
       ...t,
       name: t.name ?? '',

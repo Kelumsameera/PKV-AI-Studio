@@ -1,6 +1,6 @@
 // The PKV command terminal. It understands a fixed command set and turns it into
 // editing operations or API calls; there is no path from here to a system shell.
-import { EFFECTS, TRANSITIONS } from '@/model/catalog'
+import { EFFECTS, RAMPS, TRANSITIONS } from '@/model/catalog'
 import { applyOps } from '@/model/ops'
 import { findClip, toRational } from '@/model/time'
 import type { Operation } from '@/model/types'
@@ -22,6 +22,9 @@ const OPERATIONS: Record<string, Record<string, Kind | `${Kind}!`>> = {
   'clip.split': { clipId: 'string!', atUs: 'int!', newId: 'string' },
   'clip.slip': { clipId: 'string!', sourceStartUs: 'int!' },
   'clip.speed': { clipId: 'string!', speed: 'ratio!', ripple: 'bool' },
+  'clip.ramp': { clipId: 'string!', preset: 'string', points: 'json' },
+  'clip.reverse': { clipId: 'string!', forward: 'bool' },
+  'clip.freeze': { clipId: 'string!', atUs: 'int!', durationUs: 'int', newId: 'string' },
   'clip.delete': { clipId: 'string!', ripple: 'bool' },
   'clip.insert': { trackId: 'string!', clip: 'json!' },
   'clip.update': { clipId: 'string!', name: 'string', props: 'json', keys: 'json', mask: 'string', effects: 'json', transition: 'json', text: 'json' },
@@ -29,7 +32,7 @@ const OPERATIONS: Record<string, Record<string, Kind | `${Kind}!`>> = {
     id: 'string', trackId: 'string!', content: 'string!', startUs: 'int', durationUs: 'int', size: 'number', weight: 'int',
     color: 'string', align: 'string', background: 'bool', animation: 'string', x: 'number', y: 'number',
   },
-  'effect.apply': { clipId: 'string!', effect: 'string!' },
+  'effect.apply': { clipId: 'string!', effect: 'string!', amount: 'number' },
   'effect.remove': { clipId: 'string!', effect: 'string!' },
   'transition.add': { clipId: 'string!', type: 'string!', durationUs: 'int' },
   'transition.remove': { clipId: 'string!' },
@@ -43,6 +46,7 @@ const OTHER: Record<string, string> = {
   'timeline inspect': 'Show tracks and clips',
   'effect list': 'List effects',
   'transition list': 'List transitions',
+  'ramp list': 'List speed ramps',
   'render': 'Export the open project; flags: ' + '--file --short-side --fps --codec --encoder --renderer --quality --video-bitrate --start-us --end-us',
   'render status': 'Show exports, or one export by id',
   'render cancel': 'Cancel an export by id',
@@ -145,6 +149,7 @@ export async function runCommand(line: string): Promise<{ output: unknown; error
       return { output: { opened: rest[0] } }
     }
     if (name === 'effect list') return { output: EFFECTS }
+    if (name === 'ramp list') return { output: RAMPS }
     if (name === 'transition list') return { output: TRANSITIONS }
     if (name === 'hardware detect') return { output: await api.hardware() }
     if (group === 'undo' || group === 'redo') {

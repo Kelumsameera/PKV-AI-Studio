@@ -1,6 +1,7 @@
 #include "audio.h"
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <utility>
 
 namespace pkv {
@@ -255,45 +256,139 @@ private:
   int64_t next_ = -1;
 };
 
-Mixer::Mixer(const Job &job) : job_(job), at_(to_sample(job.start)), window_(size_t(lookahead) + 1, 1.f), window_sum_(lookahead + 1) {}
+/// A track mixed on its own, so that it can be shaped or listened to as a whole.
+class Mixer::Bus {
+public:
+  explicit Bus(const TrackAudio &a) : a_(a), gain_(db(a.gain)), low_(shelf(120, a.low, false)), mid_(bell(1000, a.mid)), high_(shelf(8000, a.high, true)) {}
+
+  std::vector<float> data;
+
+  void shape() {
+    const bool eq = a_.low != 0 || a_.mid != 0 || a_.high != 0;
+    const double threshold = -10 - 0.2 * a_.compress, slope = 1 - 1 / (1 + a_.compress * 0.05);
+    const float makeup = db(-threshold * slope * 0.4);
+    for (size_t i = 0; i < data.size(); i += 2) {
+      for (int ch = 0; ch < 2; ch++) {
+        float v = data[i + size_t(ch)];
+        if (eq) v = high_(mid_(low_(v, ch), ch), ch);
+        data[i + size_t(ch)] = v * gain_;
+      }
+      if (a_.compress <= 0) continue;
+      level_ += (power(i) - level_) * (power(i) > level_ ? 0.002f : 0.00014f); // about 10 and 150 ms
+      const double over = 10 * std::log10(double(level_) + 1e-12) - threshold;
+      const float g = makeup * (over > 0 ? db(-over * slope) : 1.f);
+      data[i] *= g;
+      data[i + 1] *= g;
+    }
+  }
+
+  /// Lowers this track while the other one sounds: quickly down, slowly back.
+  void duck(const Bus &voice) {
+    const float floor = db(-a_.duck);
+    for (size_t i = 0; i < data.size(); i += 2) {
+      const float p = voice.power(i);
+      heard_ += (p - heard_) * (p > heard_ ? 0.004f : 0.0002f);
+      const float target = heard_ > 1e-4f ? floor : 1.f; // louder than -40 dBFS
+      ducked_ += (target - ducked_) * (target < ducked_ ? 0.0004f : 0.00005f); // about 50 and 400 ms
+      data[i] *= ducked_;
+      data[i + 1] *= ducked_;
+    }
+  }
+
+private:
+  struct Filter {
+    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z[2][2] = {};
+    float operator()(float x, int ch) {
+      double *s = z[ch];
+      const double y = b0 * x + s[0];
+      s[0] = b1 * x - a1 * y + s[1];
+      s[1] = b2 * x - a2 * y;
+      return float(y);
+    }
+  };
+  static float db(double v) { return float(std::pow(10, v / 20)); }
+  // The audio EQ cookbook filters, the same ones Web Audio uses.
+  static Filter make(double b0, double b1, double b2, double a0, double a1, double a2) { return {b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0}; }
+  static Filter bell(double hz, double gain) {
+    const double A = std::pow(10, gain / 40), w = 2 * std::numbers::pi * hz / sample_rate, alpha = std::sin(w) / 1.4, c = std::cos(w);
+    return make(1 + alpha * A, -2 * c, 1 - alpha * A, 1 + alpha / A, -2 * c, 1 - alpha / A);
+  }
+  static Filter shelf(double hz, double gain, bool high) {
+    const double A = std::pow(10, gain / 40), w = 2 * std::numbers::pi * hz / sample_rate, root = 2 * std::sqrt(A) * std::sin(w) / std::sqrt(2.0), s = high ? -1 : 1, c = std::cos(w) * s;
+    return make(A * (A + 1 - (A - 1) * c + root), s * 2 * A * (A - 1 - (A + 1) * c), A * (A + 1 - (A - 1) * c - root), A + 1 + (A - 1) * c + root, s * -2 * (A - 1 + (A + 1) * c),
+                A + 1 + (A - 1) * c - root);
+  }
+  float power(size_t i) const { return std::max(data[i] * data[i], data[i + 1] * data[i + 1]); }
+
+  const TrackAudio &a_;
+  float gain_;
+  Filter low_, mid_, high_;
+  float level_ = 0, heard_ = 0, ducked_ = 1;
+};
+
+Mixer::Mixer(const Job &job) : job_(job), at_(to_sample(job.start)), window_(size_t(lookahead) + 1, 1.f), window_sum_(lookahead + 1) {
+  for (auto &t : job.tracks) {
+    const bool leads = std::any_of(job.tracks.begin(), job.tracks.end(), [&](auto &o) { return o.audible && o.audio.ducked() && o.audio.duck_under == t.id; });
+    buses_.push_back(t.audible && (leads || t.audio.any()) ? std::make_unique<Bus>(t.audio) : nullptr);
+  }
+}
 Mixer::~Mixer() = default;
 
 void Mixer::mix(int n) {
   std::vector<float> out(size_t(n) * 2);
-  for (auto &track : job_.tracks) {
+  for (size_t i = 0; i < buses_.size(); i++) {
+    const Track &track = job_.tracks[i];
     if (!track.audible) continue;
-    for (auto &c : track.clips) {
-      if (!c.asset || !c.asset->has_audio || c.freeze) continue;
-      const int64_t from = to_sample(c.start), to = to_sample(c.end());
-      if (at_ >= to) {
-        sources_.erase(&c), tapes_.erase(&c);
-        continue;
-      }
-      if (at_ + n <= from) continue;
-      const int64_t begin = std::max(at_, from), end = std::min(at_ + n, to);
-      const bool tape = c.reverse || !c.ramp.empty();
-      auto &source = sources_[&c];
-      if (!source && !tape) source = std::make_unique<Source>(c, c.source_time(to_us(begin - from)));
-      const double in = std::max(c.props[FadeIn], double(declick)), fade_out = std::max(c.props[FadeOut], double(declick));
-      auto gain = [&](int i) {
-        const double us = double(begin - from + i) * 1e6 / sample_rate;
-        const double fade = std::min(1.0, us / in) * std::clamp((double(c.duration) - us) / fade_out, 0.0, 1.0);
-        return float(c.at(Volume, int64_t(us)) / 100 * fade);
-      };
-      float *const to_here = out.data() + (begin - at_) * 2;
-      if (tape) {
-        auto &player = tapes_[&c];
-        if (!player) player = std::make_unique<Tape>(c);
-        player->add(to_here, int(end - begin), begin - from, gain);
-      } else source->add(to_here, int(end - begin), gain);
-    }
+    if (Bus *bus = buses_[i].get()) {
+      bus->data.assign(size_t(n) * 2, 0);
+      mix_track(track, n, bus->data.data());
+      bus->shape();
+    } else mix_track(track, n, out.data());
   }
+  // Duck once every track is mixed.
+  std::vector<std::pair<Bus *, const Bus *>> ducks;
+  for (size_t i = 0; i < buses_.size(); i++)
+    if (buses_[i] && job_.tracks[i].audio.ducked())
+      for (size_t k = 0; k < buses_.size(); k++)
+        if (k != i && buses_[k] && job_.tracks[k].id == job_.tracks[i].audio.duck_under) ducks.push_back({buses_[i].get(), buses_[k].get()});
+  for (auto [bus, voice] : ducks) bus->duck(*voice);
+  for (auto &bus : buses_)
+    if (bus)
+      for (size_t i = 0; i < out.size(); i++) out[i] += bus->data[i];
   at_ += n;
   for (int i = 0; i < n; i++) {
     const float peak = std::max(std::abs(out[size_t(i) * 2]), std::abs(out[size_t(i) * 2 + 1]));
     need_.push_back(peak > ceiling ? ceiling / peak : 1.f);
   }
   mixed_.insert(mixed_.end(), out.begin(), out.end());
+}
+
+void Mixer::mix_track(const Track &track, int n, float *out) {
+  for (auto &c : track.clips) {
+    if (!c.asset || !c.asset->has_audio || c.freeze) continue;
+    const int64_t from = to_sample(c.start), to = to_sample(c.end());
+    if (at_ >= to) {
+      sources_.erase(&c), tapes_.erase(&c);
+      continue;
+    }
+    if (at_ + n <= from) continue;
+    const int64_t begin = std::max(at_, from), end = std::min(at_ + n, to);
+    const bool tape = c.reverse || !c.ramp.empty();
+    auto &source = sources_[&c];
+    if (!source && !tape) source = std::make_unique<Source>(c, c.source_time(to_us(begin - from)));
+    const double in = std::max(c.props[FadeIn], double(declick)), fade_out = std::max(c.props[FadeOut], double(declick));
+    auto gain = [&](int i) {
+      const double us = double(begin - from + i) * 1e6 / sample_rate;
+      const double fade = std::min(1.0, us / in) * std::clamp((double(c.duration) - us) / fade_out, 0.0, 1.0);
+      return float(c.at(Volume, int64_t(us)) / 100 * fade);
+    };
+    float *const to_here = out + (begin - at_) * 2;
+    if (tape) {
+      auto &player = tapes_[&c];
+      if (!player) player = std::make_unique<Tape>(c);
+      player->add(to_here, int(end - begin), begin - from, gain);
+    } else source->add(to_here, int(end - begin), gain);
+  }
 }
 
 std::vector<float> Mixer::read(int n) {

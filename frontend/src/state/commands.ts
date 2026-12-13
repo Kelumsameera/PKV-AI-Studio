@@ -5,6 +5,7 @@ import { endOf, findClip, fit } from '@/model/time'
 import type { Clip, Operation, Project, Track, TrackKind } from '@/model/types'
 import { useEditor } from './editor'
 import { transport } from './transport'
+import { useUi } from './ui'
 
 const editor = () => useEditor.getState()
 
@@ -29,14 +30,53 @@ export function splitAtPlayhead() {
   void run(targets.map((c) => ({ op: 'clip.split', params: { clipId: c.id, atUs: at, newId: newId('clip') } })), targets.length > 1 ? `Split ${targets.length} clips` : 'Split clip')
 }
 
-export function deleteSelected(ripple = false) {
+/** Holds the frame under the playhead in the selected clip, or in the topmost one. */
+export async function freezeAtPlayhead() {
+  const { project, selection, run, notify, select } = editor()
+  const at = transport.timeUs
+  const under = project.tracks.flatMap((t) => (t.kind !== 'video' || t.locked || t.hidden ? [] : t.clips.filter((c) => c.startUs <= at && at < endOf(c) && !c.freeze)))
+  const clip = under.find((c) => selection.includes(c.id)) ?? under.at(-1)
+  if (!clip) return notify('Move the playhead over a video clip first', true)
+  const id = newId('clip')
+  if (await run([{ op: 'clip.freeze', params: { clipId: clip.id, atUs: at, newId: id } }], 'Freeze frame')) select([id])
+}
+
+export const groupSelected = () => void editor().run([{ op: 'clip.group', params: { clipIds: editor().selection } }], 'Group clips')
+export function ungroupSelected() {
+  const { project, selection, run } = editor()
+  const first = new Map(selectedClips(project, selection).filter((f) => f.clip.group).map((f) => [f.clip.group, f.clip.id]))
+  if (first.size) void run([...first.values()].map((clipId) => ({ op: 'clip.ungroup', params: { clipId } })), 'Ungroup clips')
+}
+export const addMarker = () => void editor().run([{ op: 'marker.add', params: { timeUs: transport.timeUs } }], 'Add marker')
+export const clearMarkers = () => void editor().run([{ op: 'marker.delete', params: {} }], 'Delete all markers')
+/** Runs one operation on every selected clip that has sound. */
+export const onSound = (op: 'clip.detach' | 'clip.normalize' | 'marker.beats', label: string) => {
+  const { project } = editor()
+  const found = need((c) => !!project.assets.find((a) => a.id === c.assetId)?.hasAudio, 'Select a clip with sound first')
+  if (found.length) void editor().run(found.map(({ clip }) => ({ op, params: { clipId: clip.id } })), label)
+}
+
+export function importCaptions() {
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.accept = '.srt,.vtt'
+  input.onchange = async () => {
+    const file = input.files?.[0]
+    if (!file) return
+    const track = editor().project.tracks.find((t) => t.kind === 'caption' && !t.locked && !t.clips.length)
+    await editor().run([{ op: 'captions.import', params: { content: await file.text(), ...(track && { trackId: track.id }) } }], `Import ${file.name}`)
+  }
+  input.click()
+}
+
+export function deleteSelected(ripple = useUi.getState().ripple) {
   const { selection, run } = editor()
   if (selection.length) void run(selection.map((clipId) => ({ op: 'clip.delete', params: { clipId, ripple } })), ripple ? 'Ripple delete' : 'Delete clip')
 }
 
 export function trimToPlayhead(edge: 'start' | 'end') {
   const found = need((c) => c.startUs < transport.timeUs && transport.timeUs < endOf(c), 'Select a clip under the playhead first')
-  if (found.length) void editor().run(found.map(({ clip }) => ({ op: 'clip.trim', params: { clipId: clip.id, edge, toUs: transport.timeUs } })), `Trim ${edge}`)
+  if (found.length) void editor().run(found.map(({ clip }) => ({ op: 'clip.trim', params: { clipId: clip.id, edge, toUs: transport.timeUs, ripple: useUi.getState().ripple } })), `Trim ${edge}`)
 }
 
 let clipboard: { clip: Clip; kind: TrackKind; trackId: string }[] = []

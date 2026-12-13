@@ -28,8 +28,22 @@ foreach ($pattern in 'avcodec-*', 'avfilter-*', 'avformat-*', 'avutil-*', 'swres
 if (-not $EngineOnly) {
     Push-Location $repo
     try {
-        & go build -o "$out\" ./cmd/...
+        & go build -o "$out\" ./cmd/pkv ./cmd/pkv-video ./cmd/pkv-mcp ./cmd/pkv-server
         if ($LASTEXITCODE -ne 0) { throw 'Building the Go programs failed' }
+
+        # The desktop program: icon and manifest, then the built interface beside it.
+        & (Join-Path $deps 'llvm-mingw\bin\x86_64-w64-mingw32-windres.exe') -O coff -I cmd\pkv-studio cmd\pkv-studio\app.rc cmd\pkv-studio\rsrc_windows_amd64.syso
+        if ($LASTEXITCODE -ne 0) { throw 'Compiling the program icon failed' }
+        & go build -trimpath -ldflags '-s -w -H windowsgui' -o "$out\PKV-AI-Studio.exe" ./cmd/pkv-studio
+        if ($LASTEXITCODE -ne 0) { throw 'Building the desktop program failed' }
+        Push-Location frontend
+        try {
+            & npm.cmd run build
+            if ($LASTEXITCODE -ne 0) { throw 'Building the interface failed' }
+        } finally { Pop-Location }
+        $ui = Join-Path $out 'ui'
+        if (Test-Path $ui) { Remove-Item $ui -Recurse -Force }
+        Copy-Item frontend\dist $ui -Recurse
     } finally { Pop-Location }
 }
 Write-Output "Built into $out"

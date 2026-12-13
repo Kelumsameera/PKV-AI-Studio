@@ -10,6 +10,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"pkv-ai-studio/internal/captions"
 	"pkv-ai-studio/internal/edit"
 	"pkv-ai-studio/internal/hardware"
 	"pkv-ai-studio/internal/media"
@@ -38,6 +39,11 @@ type mediaInput struct {
 type renderInput struct {
 	projectInput
 	render.Request
+}
+
+type captionsInput struct {
+	Project string `json:"project" jsonschema:"project file, relative to the workspace"`
+	Format  string `json:"format" jsonschema:"srt or vtt"`
 }
 
 type jobInput struct {
@@ -102,6 +108,28 @@ func New(dir string, mediaDirs []string) (*mcp.Server, func(), error) {
 				return nil, err
 			}
 			return value(store.Load(path))
+		})
+	add(s, &mcp.Tool{Name: "project_list", Description: "List the project files in the workspace.", Annotations: readOnly},
+		func(context.Context, struct{}) (any, error) {
+			list, err := store.List(a.Root())
+			return map[string]any{"projects": list}, err
+		})
+	add(s, &mcp.Tool{Name: "catalog_list", Description: "List every effect, transition, speed ramp and numeric clip property with its limits.", Annotations: readOnly},
+		func(context.Context, struct{}) (any, error) {
+			return map[string]any{"effects": project.Effects, "transitions": project.Transitions, "ramps": project.Ramps, "properties": project.Properties}, nil
+		})
+	add(s, &mcp.Tool{Name: "captions_export", Description: "Return a project's captions as SRT or WebVTT text.", Annotations: readOnly},
+		func(_ context.Context, in captionsInput) (any, error) {
+			path, err := a.Project(in.Project)
+			if err != nil {
+				return nil, err
+			}
+			p, err := store.Load(path)
+			if err != nil {
+				return nil, err
+			}
+			text, err := captions.Write(captions.FromProject(p), in.Format)
+			return map[string]any{"format": in.Format, "content": text}, err
 		})
 	add(s, &mcp.Tool{Name: "undo", Description: "Undo the last saved edit."}, a.step(store.Undo))
 	add(s, &mcp.Tool{Name: "redo", Description: "Redo the last undone edit."}, a.step(store.Redo))

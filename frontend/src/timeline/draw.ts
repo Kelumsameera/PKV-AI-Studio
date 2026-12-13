@@ -1,4 +1,4 @@
-import { endOf, speedOf } from '@/model/time'
+import { endOf, sourceTime, speedAt, speedOf } from '@/model/time'
 import type { Clip, Project, Track, TrackKind } from '@/model/types'
 import { PEAKS_PER_SECOND, thumbnails, waveform } from './mediaCache'
 
@@ -57,7 +57,7 @@ interface Scene {
   view: View
   colors: Palette
   selection: string[]
-  ghost?: Ghost
+  ghosts: Ghost[]
   snapUs?: number
   showThumbs: boolean
   showWaves: boolean
@@ -82,15 +82,15 @@ export function drawTimeline(ctx: CanvasRenderingContext2D, s: Scene) {
     ctx.fillRect(0, y, view.width, h)
     const dimmed = row.track.hidden || (row.track.kind === 'audio' && row.track.muted)
     for (const clip of row.track.clips) {
-      if (s.ghost?.clip.id === clip.id) continue
+      if (s.ghosts.some((g) => g.clip.id === clip.id)) continue
       const [x, end] = [toX(clip.startUs), toX(endOf(clip))]
       if (end < 0 || x > view.width) continue
       ctx.globalAlpha = dimmed ? 0.4 : 1
       drawClip(ctx, s, row.track, clip, x, y, end - x, h, s.selection.includes(clip.id))
     }
     ctx.globalAlpha = 1
-    if (s.ghost?.trackId === row.track.id) {
-      const g = s.ghost
+    for (const g of s.ghosts) {
+      if (g.trackId !== row.track.id) continue
       const x = toX(g.clip.startUs)
       ctx.globalAlpha = 0.85
       drawClip(ctx, s, row.track, g.clip, x, y, toX(endOf(g.clip)) - x, h, true)
@@ -103,12 +103,25 @@ export function drawTimeline(ctx: CanvasRenderingContext2D, s: Scene) {
     }
     if (row.track.locked) hatch(ctx, y, view.width, h, colors.dim)
   })
+  for (const m of s.project.markers ?? []) {
+    const x = Math.round(toX(m.timeUs))
+    if (x < 0 || x > view.width) continue
+    ctx.globalAlpha = 0.35
+    ctx.fillStyle = colors.teal
+    ctx.fillRect(x, RULER_H, 1, view.height)
+    ctx.globalAlpha = 1
+  }
   if (s.snapUs !== undefined) {
     ctx.fillStyle = colors.warn
     ctx.fillRect(Math.round(toX(s.snapUs)), RULER_H, 1, view.height)
   }
   ctx.restore()
   drawRuler(ctx, view, colors)
+  ctx.fillStyle = colors.teal
+  for (const m of s.project.markers ?? []) {
+    const x = Math.round(toX(m.timeUs))
+    if (x >= 0 && x <= view.width) ctx.fillRect(x - 1, RULER_H - 9, 3, 8)
+  }
 }
 
 function hatch(ctx: CanvasRenderingContext2D, y: number, w: number, h: number, color: string) {
@@ -177,7 +190,7 @@ function drawClip(ctx: CanvasRenderingContext2D, s: Scene, track: Track, clip: C
       const th = h - header - 2
       const tw = (strip.frames[0].width / strip.frames[0].height) * th
       for (let tx = x + Math.floor((left - x) / tw) * tw; tx < right; tx += tw) {
-        const local = ((tx - x + tw / 2) / view.zoom) * speedOf(clip) + clip.sourceStartUs / 1e6
+        const local = sourceTime(clip, Math.min(clip.durationUs, ((tx - x + tw / 2) / view.zoom) * 1e6)) / 1e6
         const i = Math.floor((local / strip.seconds) * strip.frames.length)
         ctx.drawImage(strip.frames[Math.min(strip.frames.length - 1, Math.max(0, i))], tx, y + header + 1, tw, th)
       }
@@ -191,11 +204,12 @@ function drawClip(ctx: CanvasRenderingContext2D, s: Scene, track: Track, clip: C
       const gain = Math.min(1.5, (clip.props?.volume ?? 100) / 100)
       ctx.fillStyle = colors.teal
       ctx.beginPath()
-      const at = (px: number) => Math.floor((((px - x) / view.zoom) * speedOf(clip) + clip.sourceStartUs / 1e6) * PEAKS_PER_SECOND)
+      const at = (px: number) => Math.floor((sourceTime(clip, ((px - x) / view.zoom) * 1e6) / 1e6) * PEAKS_PER_SECOND)
       for (let px = Math.floor(left); px < right; px += 2) {
         // The loudest peak under each bar, so transients survive zooming out.
         let peak = 0
-        for (let i = Math.max(0, at(px)); i <= Math.min(peaks.length - 1, at(px + 2)); i++) peak = Math.max(peak, peaks[i])
+        const [from, to] = [at(px), at(px + 2)].sort((a, b) => a - b)
+        for (let i = Math.max(0, from); i <= Math.min(peaks.length - 1, to); i++) peak = Math.max(peak, peaks[i])
         const bar = Math.max(1, peak * gain * room)
         ctx.rect(px, base - Math.min(bar, room), 1, Math.min(bar, room))
       }
@@ -217,7 +231,7 @@ function drawClip(ctx: CanvasRenderingContext2D, s: Scene, track: Track, clip: C
 
   if (labelled) {
     const textX = Math.max(x, 0) + 6
-    const badge = [offline && 'Offline', clip.speed && `${Math.round(speedOf(clip) * 100) / 100}x`, clip.effects?.length && `fx ${clip.effects.length}`].filter(Boolean).join('  ')
+    const badge = [offline && 'Offline', clip.group && 'Group', clip.freeze && 'Still', clip.reverse && 'Reversed', clip.ramp && 'Ramp', clip.speed && `${Math.round(speedOf(clip) * 100) / 100}x`, clip.effects?.length && `fx ${clip.effects.length}`].filter(Boolean).join('  ')
     ctx.font = `11px ${FONT}`
     ctx.textBaseline = 'middle'
     ctx.textAlign = 'left'
@@ -229,6 +243,20 @@ function drawClip(ctx: CanvasRenderingContext2D, s: Scene, track: Track, clip: C
     }
     ctx.fillStyle = '#fff'
     ctx.fillText(label, textX, textY + 0.5)
+  }
+
+  if (clip.ramp && w > 24) {
+    // The line rises where the clip plays faster.
+    const room = h - header - 8
+    const average = speedOf(clip)
+    ctx.strokeStyle = '#ffd479'
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    for (let px = left; px <= right; px += 3) {
+      const speed = speedAt(clip, Math.min(clip.durationUs, ((px - x) / view.zoom) * 1e6)) / average
+      ctx.lineTo(px, y + h - 4 - room * Math.min(1, Math.max(0, 0.5 + Math.log2(speed) / 5)))
+    }
+    ctx.stroke()
   }
 
   const times = new Set(Object.values(clip.keys ?? {}).flatMap((k) => k.map((f) => f.atUs)))

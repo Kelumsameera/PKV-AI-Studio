@@ -1,13 +1,15 @@
 import { AlignCenter, AlignLeft, AlignRight, Diamond, RotateCcw, X } from 'lucide-react'
 import { memo, useState, type ReactNode } from 'react'
 import { Button, cn, IconButton, NumberInput, Select, Slider } from '@/components/ui'
-import { ANIMATIONS, effectName, EFFECTS, TRANSITIONS } from '@/model/catalog'
+import { ANIMATIONS, effectAmount, effectName, EFFECTS, RAMPS, TRANSITIONS } from '@/model/catalog'
 import { endOf, findClip, fpsLabel, propAt, speedOf, timecode, toRational } from '@/model/time'
 import { defaults, type Clip, type MaskShape, type NumericProp, type TextStyle, type TrackKind } from '@/model/types'
-import { applyAnimation, applyTransition, toggleEffect } from '@/state/commands'
+import { KeyframeEditor, RampEditor } from '@/panels/Curves'
+import { Mixer } from '@/panels/Mixer'
+import { applyAnimation, applyTransition, freezeAtPlayhead, onSound, toggleEffect } from '@/state/commands'
 import { useEditor } from '@/state/editor'
 import { transport, useTransport } from '@/state/transport'
-import { openDialog } from '@/state/ui'
+import { openDialog, useUi } from '@/state/ui'
 
 const TABS = ['Video', 'Audio', 'Animation', 'Speed', 'Adjustment', 'Mask', 'Effects'] as const
 type Tab = (typeof TABS)[number]
@@ -85,9 +87,9 @@ function Panel({ tab, clip }: { tab: Tab; clip: Clip }) {
       return <SpeedSection clip={clip} />
     case 'Adjustment':
       return (
-        <Section title="Color" clip={clip} reset={['exposure', 'brightness', 'contrast', 'saturation', 'temperature', 'highlights', 'shadows']}>
-          {(['exposure', 'brightness', 'contrast', 'saturation', 'temperature', 'highlights', 'shadows'] as const).map((p) => (
-            <Row key={p} clip={clip} prop={p} label={p[0].toUpperCase() + p.slice(1)} min={-100} max={100} />
+        <Section title="Color" clip={clip} reset={[...COLORS]}>
+          {COLORS.map((p) => (
+            <Row key={p} clip={clip} prop={p} label={p[0].toUpperCase() + p.slice(1)} min={p === 'hue' ? -180 : -100} max={p === 'hue' ? 180 : 100} unit={p === 'hue' ? '°' : undefined} />
           ))}
         </Section>
       )
@@ -110,6 +112,9 @@ function Panel({ tab, clip }: { tab: Tab; clip: Clip }) {
       return <EffectsSection clip={clip} />
   }
 }
+
+/** In the order people usually grade: light first, then colour. */
+const COLORS = ['exposure', 'brightness', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'saturation', 'temperature', 'tint', 'hue'] as const
 
 const update = (clip: Clip, change: Record<string, unknown>, label: string, merge?: string) =>
   void useEditor.getState().run([{ op: 'clip.update', params: { clipId: clip.id, ...change } }], label, merge)
@@ -218,16 +223,17 @@ function AudioSection({ clip }: { clip: Clip }) {
       <Row clip={clip} prop="volume" label="Volume" min={0} max={200} unit="%" />
       {seconds('fadeInUs', 'Fade in')}
       {seconds('fadeOutUs', 'Fade out')}
-      <p className="pt-1 text-[11px] text-dim">The browser preview plays at most 100%. Louder settings are kept for export.</p>
+      <div className="grid grid-cols-2 gap-1.5 pt-2">
+        <Button variant="outline" onClick={() => onSound('clip.normalize', 'Normalise loudness')}>Normalise</Button>
+        <Button variant="outline" onClick={() => onSound('marker.beats', 'Mark beats')}>Mark beats</Button>
+        <Button variant="outline" onClick={() => onSound('clip.detach', 'Extract audio')} disabled={asset?.kind !== 'video'}>Extract audio</Button>
+      </div>
+      <p className="pt-1.5 text-[11px] text-dim">Normalise brings the clip to -16 LUFS without clipping. Equaliser, compression and ducking are in the audio mixer.</p>
     </Section>
   )
 }
 
-const EASINGS = [['smooth', 'Smooth'], ['linear', 'Linear'], ['in', 'Ease in'], ['out', 'Ease out'], ['hold', 'Hold']].map(([value, label]) => ({ value, label }))
-
 function AnimationSection({ clip }: { clip: Clip }) {
-  const settings = useEditor((s) => s.project.settings)
-  const keyed = Object.entries(clip.keys ?? {})
   return (
     <>
       {clip.text && (
@@ -240,21 +246,7 @@ function AnimationSection({ clip }: { clip: Clip }) {
         <div className="grid grid-cols-2 gap-1.5">{ANIMATIONS.map((a) => <Button key={a.id} variant="outline" onClick={() => void applyAnimation(a)}>{a.name}</Button>)}</div>
       </Section>
       <Section title="Keyframes">
-        {!keyed.length && <p className="text-dim">No keyframes yet. Use a camera move, or the diamond beside any property.</p>}
-        {keyed.map(([prop, list]) => (
-          <div key={prop} className="flex items-start gap-1 py-1">
-            <span className="w-[70px] shrink-0 pt-1 text-dim">{prop}</span>
-            <span className="flex min-w-0 flex-1 flex-wrap gap-1">
-              {list.map((k) => (
-                <button key={k.atUs} type="button" onClick={() => transport.seek(clip.startUs + Math.min(k.atUs, clip.durationUs - 1))}
-                  className="rounded border border-line bg-raised px-1.5 py-0.5 font-mono text-[11px] hover:border-accent">{timecode(settings, k.atUs).slice(3)} {Math.round(k.value)}</button>
-              ))}
-            </span>
-            <Select label={`${prop} easing`} className="w-19" value={list[0].ease ?? 'smooth'} options={EASINGS}
-              onChange={(v) => update(clip, { keys: { ...clip.keys, [prop]: list.map(({ ease: _, ...k }) => (v === 'smooth' ? k : { ...k, ease: v })) } }, 'Change easing')} />
-            <IconButton size="small" label={`Clear ${prop} keyframes`} onClick={() => update(clip, { keys: Object.fromEntries(keyed.filter(([p]) => p !== prop)) }, 'Clear keyframes')}><X /></IconButton>
-          </div>
-        ))}
+        <KeyframeEditor key={clip.id} clip={clip} update={(keys, label, merge) => update(clip, { keys }, label, merge)} />
       </Section>
     </>
   )
@@ -264,16 +256,38 @@ function SpeedSection({ clip }: { clip: Clip }) {
   const run = useEditor((s) => s.run)
   const asset = useEditor((s) => s.project.assets.find((a) => a.id === clip.assetId))
   if (asset?.kind === 'image') return <p className="p-3 text-dim">Still images have no speed.</p>
+  if (clip.freeze) return <p className="p-3 text-dim">This clip holds one frame, so it has no speed. Drag its edges to change how long it lasts.</p>
   const speed = speedOf(clip)
+  const ramp = RAMPS.find((r) => JSON.stringify(r.points) === JSON.stringify(clip.ramp))
+  const setRamp = (params: Record<string, unknown>, label: string, merge?: string) => void run([{ op: 'clip.ramp', params: { clipId: clip.id, ...params } }], label, merge)
   const apply = (v: number) => void run([{ op: 'clip.speed', params: { clipId: clip.id, speed: toRational(v), ripple: true } }], `Set speed to ${v}x`)
   return (
-    <Section title="Constant speed">
+    <>
+    <Section title="Speed">
       <Line label="Speed">
         <NumberInput label="Speed" className="flex-1" value={speed} min={0.1} max={16} unit="x" onChange={apply} />
       </Line>
       <div className="grid grid-cols-5 gap-1 py-1">{[0.25, 0.5, 1, 2, 4].map((v) => <Button key={v} variant="outline" className="px-0" active={speed === v} onClick={() => apply(v)}>{v}x</Button>)}</div>
-      <p className="pt-1 text-[11px] text-dim">The same footage plays faster or slower, and later clips on the track move to follow. Speed ramps need the native engine.</p>
+      <p className="pt-1 text-[11px] text-dim">The same footage plays faster or slower, and later clips on the track move to follow.</p>
     </Section>
+    <Section title="Speed ramp">
+      <Select label="Speed ramp" className="w-full" value={ramp?.id ?? (clip.ramp ? 'custom' : 'none')} onChange={(preset) => preset !== 'custom' && setRamp({ preset }, 'Change speed ramp')}
+        options={[{ value: 'none', label: 'None' }, ...RAMPS.map((r) => ({ value: r.id, label: r.name })), { value: 'custom', label: 'Custom', disabled: !clip.ramp }]} />
+      {clip.ramp && (
+        <div className="pt-1.5">
+          <RampEditor points={clip.ramp} onChange={(points) => setRamp({ points }, 'Change speed ramp', `${clip.id}-ramp`)} />
+          <p className="pt-1 text-[11px] text-dim">Drag points up to go faster and down to slow down. Double-click adds or removes a point. The clip keeps its length, and sound follows the speed like tape.</p>
+        </div>
+      )}
+    </Section>
+    <Section title="Direction and stills">
+      <div className="grid grid-cols-2 gap-1.5 py-1">
+        <Button variant="outline" active={!!clip.reverse} aria-pressed={!!clip.reverse} onClick={() => void run([{ op: 'clip.reverse', params: { clipId: clip.id, forward: !!clip.reverse } }], clip.reverse ? 'Play forwards' : 'Reverse clip')}>Reverse</Button>
+        {asset?.kind === 'video' && <Button variant="outline" onClick={() => void freezeAtPlayhead()}>Freeze frame</Button>}
+      </div>
+      {asset?.kind === 'video' && <p className="text-[11px] text-dim">Freeze holds the frame under the playhead for 2 seconds and moves later clips to make room.</p>}
+    </Section>
+    </>
   )
 }
 
@@ -297,7 +311,7 @@ function EffectsSection({ clip }: { clip: Clip }) {
       )}
       <Section title="Effects">
         {effects.map((e) => (
-          <div key={e} className="flex h-8 items-center justify-between rounded hover:bg-raised"><span>{effectName(e)}</span><IconButton size="small" label={`Remove ${effectName(e)}`} onClick={() => void toggleEffect(e, effectName(e))}><X /></IconButton></div>
+          <div key={e} className="border-b border-line/60 py-1"><div className="flex h-7 items-center justify-between"><span>{effectName(e)}</span><IconButton size="small" label={`Remove ${effectName(e)}`} onClick={() => void toggleEffect(e, effectName(e))}><X /></IconButton></div>{effectAmount(e) && <Row clip={clip} prop={effectAmount(e)!} label="Strength" min={0} max={300} unit="%" />}</div>
         ))}
         <Select label="Add effect" className="mt-1 w-full" value="add" onChange={(v) => void toggleEffect(v, effectName(v))}
           options={[{ value: 'add', label: 'Add effect', disabled: true }, ...EFFECTS.filter((e) => !effects.includes(e.id)).map((e) => ({ value: e.id, label: e.name }))]} />
@@ -309,6 +323,7 @@ function EffectsSection({ clip }: { clip: Clip }) {
 function ProjectSummary() {
   const { settings, tracks, assets, name } = useEditor((s) => s.project)
   const source = useEditor((s) => s.source)
+  const mixer = useUi((s) => s.mixerOpen)
   const end = Math.max(0, ...tracks.flatMap((t) => t.clips.map(endOf)))
   const rows = [
     ['Name', name], ['Stored in', source.kind === 'core' ? source.file : 'This browser (demo)'], ['Resolution', `${settings.width}×${settings.height}`],
@@ -316,10 +331,17 @@ function ProjectSummary() {
   ]
   return (
     <section aria-label="Inspector" className="flex h-full min-h-0 flex-col bg-panel">
-      <div className="flex h-10 shrink-0 items-center border-b border-line px-3 font-medium">Project</div>
+      <div role="tablist" aria-label="Project" className="flex h-10 shrink-0 items-end border-b border-line px-1.5">
+        {(['Project', 'Audio mixer'] as const).map((t) => (
+          <button key={t} type="button" role="tab" aria-selected={mixer === (t === 'Audio mixer')} onClick={() => useUi.setState({ mixerOpen: t === 'Audio mixer' })}
+            className={cn('h-9 border-b-2 border-transparent px-2 text-dim hover:text-text', mixer === (t === 'Audio mixer') && 'border-accent text-text')}>{t}</button>
+        ))}
+      </div>
+      {mixer ? <div className="min-h-0 flex-1 overflow-y-auto"><Mixer /></div> : <>
       <dl className="px-3 py-2">{rows.map(([k, v]) => <div key={k} className="flex h-7 items-center justify-between gap-3"><dt className="text-dim">{k}</dt><dd className="truncate">{v}</dd></div>)}</dl>
       <div className="px-3"><Button variant="outline" className="w-full" onClick={() => openDialog('project-settings')}>Project settings</Button></div>
       <p className="p-3 text-dim">Select a clip on the timeline to edit its properties.</p>
+      </>}
     </section>
   )
 }

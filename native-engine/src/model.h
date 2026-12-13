@@ -69,10 +69,22 @@ struct Clip {
   double fx(std::string_view effect, Prop amount, int64_t local) const { return has(effect) ? at(amount, local) / 100 : 0; }
 };
 
+/// Sound settings of a whole track, in dB except where noted.
+struct TrackAudio {
+  double gain = 0, low = 0, mid = 0, high = 0;
+  double compress = 0; // 0 to 100
+  std::string duck_under; // the track that lowers this one
+  double duck = 0;
+  bool any() const { return gain != 0 || low != 0 || mid != 0 || high != 0 || compress != 0 || ducked(); }
+  bool ducked() const { return !duck_under.empty() && duck > 0; }
+};
+
 struct Track {
   std::string kind;
   bool hidden = false, audible = true;
   std::vector<Clip> clips; // in time order
+  std::string id;
+  TrackAudio audio;
 };
 
 struct Job {

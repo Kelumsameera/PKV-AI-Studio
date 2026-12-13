@@ -17,13 +17,19 @@ import (
 	"strings"
 	"time"
 
+	"pkv-ai-studio/internal/proc"
 	"pkv-ai-studio/internal/project"
 )
 
-// Tool locates an FFmpeg executable. PKV_FFMPEG_DIR overrides PATH.
+// Tool locates an FFmpeg executable: in PKV_FFMPEG_DIR, beside this program, or in PATH.
 func Tool(name string) (string, error) {
 	if dir := os.Getenv("PKV_FFMPEG_DIR"); dir != "" {
 		return exec.LookPath(filepath.Join(dir, name))
+	}
+	if self, err := os.Executable(); err == nil {
+		if path, err := exec.LookPath(filepath.Join(filepath.Dir(self), name)); err == nil {
+			return path, nil
+		}
 	}
 	path, err := exec.LookPath(name)
 	if err != nil {
@@ -76,7 +82,7 @@ func Probe(ctx context.Context, path string) (project.Asset, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, ffprobe, append([]string{"-v", "error", "-show_streams", "-show_format", "-of", "json"}, SafeInput(path)...)...)
+	cmd := proc.Quiet(exec.CommandContext(ctx, ffprobe, append([]string{"-v", "error", "-show_streams", "-show_format", "-of", "json"}, SafeInput(path)...)...))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

@@ -4,10 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <style>
+      .splash { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; background: #0b0e13; color: #dfe6f0; font: 15px 'Segoe UI', sans-serif; }
+      .splash img { width: 72px; }
+      .splash small { color: #8e9cb1; }
+    </style>
     <title>PKV AI Studio</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div class="splash"><img src="/icon.svg" alt="" />PKV AI Studio<small>Starting the editor</small></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

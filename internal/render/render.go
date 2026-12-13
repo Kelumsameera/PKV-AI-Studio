@@ -18,6 +18,7 @@ import (
 
 	"pkv-ai-studio/internal/edit"
 	"pkv-ai-studio/internal/media"
+	"pkv-ai-studio/internal/proc"
 	"pkv-ai-studio/internal/project"
 	"pkv-ai-studio/internal/workspace"
 )
@@ -86,7 +87,7 @@ func Available(ctx context.Context) bool {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, path, "--version").Run() == nil
+	return proc.Quiet(exec.CommandContext(ctx, path, "--version")).Run() == nil
 }
 
 // Export renders p to output and verifies the file before giving it its final name.
@@ -189,7 +190,7 @@ func run(ctx context.Context, job plan, report func(Progress)) (Progress, error)
 	if err != nil {
 		return last, err
 	}
-	cmd := exec.CommandContext(ctx, engine)
+	cmd := proc.Quiet(exec.CommandContext(ctx, engine))
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return last, err
@@ -197,7 +198,6 @@ func run(ctx context.Context, job plan, report func(Progress)) (Progress, error)
 	// Closing stdin asks the worker to stop; it is killed if it does not.
 	cmd.Cancel = stdin.Close
 	cmd.WaitDelay = 10 * time.Second
-	detach(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()

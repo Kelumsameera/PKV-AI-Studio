@@ -65,10 +65,12 @@ type planAsset struct {
 }
 
 type planTrack struct {
-	Kind    project.TrackKind `json:"kind"`
-	Hidden  bool              `json:"hidden"`
-	Audible bool              `json:"audible"`
-	Clips   []project.Clip    `json:"clips"`
+	ID      string                 `json:"id"`
+	Kind    project.TrackKind      `json:"kind"`
+	Hidden  bool                   `json:"hidden"`
+	Audible bool                   `json:"audible"`
+	Audio   *project.AudioSettings `json:"audio,omitempty"`
+	Clips   []project.Clip         `json:"clips"`
 }
 
 func invalid(format string, args ...any) error {
@@ -164,7 +166,7 @@ func newPlan(p project.Project, o Options, resolve Resolver) (plan, error) {
 				needed[c.AssetID] = true
 			}
 		}
-		out.Tracks = append(out.Tracks, planTrack{t.Kind, t.Hidden, audible, t.Clips})
+		out.Tracks = append(out.Tracks, planTrack{t.ID, t.Kind, t.Hidden, audible, t.Audio, t.Clips})
 	}
 	end := o.EndUS
 	if end == 0 {

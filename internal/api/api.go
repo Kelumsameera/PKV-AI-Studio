@@ -20,9 +20,12 @@ import (
 	"sync"
 	"time"
 
+	"pkv-ai-studio/internal/assistant"
+	"pkv-ai-studio/internal/captions"
 	"pkv-ai-studio/internal/edit"
 	"pkv-ai-studio/internal/hardware"
 	"pkv-ai-studio/internal/project"
+	"pkv-ai-studio/internal/proxy"
 	"pkv-ai-studio/internal/render"
 	"pkv-ai-studio/internal/store"
 	"pkv-ai-studio/internal/workspace"
@@ -34,12 +37,29 @@ const (
 	mediaFolder = "media"
 )
 
-type Server struct {
-	paths   *workspace.Access
-	token   string
-	origins []string
+// Options are the parts of the application the API exposes.
+type Options struct {
+	Paths     *workspace.Access
+	Renders   *render.Queue
+	Assistant *assistant.Service
+	// Proxies, when set, holds preview copies of large videos.
+	Proxies *proxy.Cache
+	// Token authorizes every API request.
+	Token string
+	// Origins lists the browser origins allowed to call the API.
+	Origins []string
+	// UI, when set, is the built interface. LaunchKey opens it once and gives the
+	// browser a session cookie, so the token never reaches frontend code.
+	UI        fs.FS
+	LaunchKey string
+}
 
-	renders *render.Queue
+// The cookie is out of reach of scripts and other sites.
+const sessionCookie = "pkv_session"
+
+type Server struct {
+	Options
+	launch sync.Once
 
 	hardwareMu sync.Mutex
 	hardware   *hardware.Report
@@ -47,15 +67,16 @@ type Server struct {
 
 // New builds the API. Every request needs the bearer token, and browser requests
 // must come from one of the listed origins.
-func New(paths *workspace.Access, renders *render.Queue, token string, origins []string) http.Handler {
-	s := &Server{paths: paths, renders: renders, token: token, origins: origins}
+func New(o Options) http.Handler {
+	s := &Server{Options: o}
+	renders := o.Renders
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.handle(func(r *http.Request) (any, error) {
 		return map[string]any{"status": "ok", "schemaVersion": project.CurrentVersion, "renderEngine": render.Available(r.Context())}, nil
 	}))
 	mux.HandleFunc("GET /api/hardware", s.handle(s.detect))
 	mux.HandleFunc("GET /api/operations", s.handle(operations))
-	mux.HandleFunc("GET /api/projects", s.handle(s.list))
+	mux.HandleFunc("GET /api/projects", s.handle(func(*http.Request) (any, error) { return value(store.List(s.Paths.Root())) }))
 	mux.HandleFunc("POST /api/projects", s.handle(s.create))
 	mux.HandleFunc("GET /api/projects/{name}", s.handle(s.withProject(func(_ *http.Request, path string) (any, error) {
 		return value(store.Load(path))
@@ -68,6 +89,8 @@ func New(paths *workspace.Access, renders *render.Queue, token string, origins [
 		return value(store.Redo(path))
 	})))
 	mux.HandleFunc("GET /api/projects/{name}/media/{asset}", s.serveMedia)
+	mux.HandleFunc("GET /api/projects/{name}/proxies", s.proxies(false))
+	mux.HandleFunc("POST /api/projects/{name}/proxies", s.proxies(true))
 	mux.HandleFunc("PUT /api/uploads/{name}", s.handle(s.upload))
 	mux.HandleFunc("GET /api/projects/{name}/frame", s.serveFrame)
 	mux.HandleFunc("POST /api/projects/{name}/renders", s.handle(func(r *http.Request) (any, error) {
@@ -89,7 +112,117 @@ func New(paths *workspace.Access, renders *render.Queue, token string, origins [
 		}
 		http.ServeFile(w, r, path)
 	})
-	return s.guard(mux)
+	mux.HandleFunc("GET /api/projects/{name}/captions", s.serveCaptions)
+	mux.HandleFunc("GET /api/assistant/providers", s.handle(func(*http.Request) (any, error) { return value(s.Assistant.Providers()) }))
+	mux.HandleFunc("PUT /api/assistant/providers/{id}", s.handle(func(r *http.Request) (any, error) {
+		var change assistant.Change
+		if err := decode(r, &change); err != nil {
+			return nil, err
+		}
+		return value(s.Assistant.Configure(r.PathValue("id"), change))
+	}))
+	mux.HandleFunc("GET /api/assistant/providers/{id}/models", s.handle(func(r *http.Request) (any, error) {
+		return value(s.Assistant.Models(r.Context(), r.PathValue("id")))
+	}))
+	mux.HandleFunc("GET /api/projects/{name}/assistant/history", s.handle(func(r *http.Request) (any, error) {
+		return value(s.Assistant.History(r.PathValue("name")))
+	}))
+	mux.HandleFunc("POST /api/projects/{name}/assistant/plans", s.streamPlan)
+	mux.HandleFunc("POST /api/projects/{name}/assistant/plans/{id}/apply", s.handle(s.withProject(func(r *http.Request, path string) (any, error) {
+		return value(s.Assistant.Apply(r.Context(), r.PathValue("name"), path, r.PathValue("id"), edit.Env{CheckPath: s.Paths.CheckMedia}))
+	})))
+	if o.UI == nil {
+		return s.guard(mux)
+	}
+	root := http.NewServeMux()
+	root.Handle("/api/", mux)
+	root.HandleFunc("GET /launch", s.serveLaunch)
+	files := http.FileServerFS(o.UI)
+	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: data:; font-src 'self' data:; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		files.ServeHTTP(w, r)
+	})
+	return s.guard(root)
+}
+
+// serveLaunch exchanges the one-time key for a session cookie.
+func (s *Server) serveLaunch(w http.ResponseWriter, r *http.Request) {
+	ok := false
+	if same(r.URL.Query().Get("key"), s.LaunchKey) {
+		s.launch.Do(func() { ok = true })
+	}
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden", "start PKV AI Studio again to open this page")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: s.Token, Path: "/api", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func same(given, wanted string) bool {
+	return wanted != "" && subtle.ConstantTimeCompare([]byte(given), []byte(wanted)) == 1
+}
+
+func (s *Server) authorized(r *http.Request) bool {
+	if same(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), s.Token) {
+		return true
+	}
+	c, err := r.Cookie(sessionCookie)
+	return s.UI != nil && err == nil && same(c.Value, s.Token)
+}
+
+// streamPlan answers with one JSON event per line, ending in a plan or an error.
+// Closing the connection cancels the model.
+func (s *Server) streamPlan(w http.ResponseWriter, r *http.Request) {
+	var ask assistant.Ask
+	var p project.Project
+	path, err := s.Paths.Project(r.PathValue("name"))
+	if err != nil {
+		err = invalid("%v", err)
+	} else if err = decode(r, &ask); err == nil {
+		p, err = store.Load(path)
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-store")
+	out, flush := json.NewEncoder(w), http.NewResponseController(w)
+	emit := func(e assistant.Event) {
+		_ = out.Encode(e)
+		_ = flush.Flush()
+	}
+	plan, err := s.Assistant.Plan(r.Context(), r.PathValue("name"), p, edit.Env{ProjectDir: filepath.Dir(path), CheckPath: s.Paths.CheckMedia}, ask, emit)
+	if err != nil {
+		emit(assistant.Event{Type: "error", Text: err.Error()})
+		return
+	}
+	emit(assistant.Event{Type: "plan", Plan: plan})
+}
+
+// serveCaptions downloads the captions as a subtitle file.
+func (s *Server) serveCaptions(w http.ResponseWriter, r *http.Request) {
+	path, err := s.Paths.Project(r.PathValue("name"))
+	if err != nil {
+		fail(w, invalid("%v", err))
+		return
+	}
+	p, err := store.Load(path)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	format := r.URL.Query().Get("format")
+	text, err := captions.Write(captions.FromProject(p), format)
+	if err != nil {
+		fail(w, invalid("%v", err))
+		return
+	}
+	name := strings.TrimSuffix(r.PathValue("name"), filepath.Ext(r.PathValue("name"))) + "." + format
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	_, _ = io.WriteString(w, text)
 }
 
 // guard blocks DNS rebinding, cross-site requests and unauthenticated clients.
@@ -100,13 +233,12 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			host = h
 		}
 		origin := r.Header.Get("Origin")
-		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		switch {
 		case host != "127.0.0.1" && host != "localhost":
 			writeError(w, http.StatusForbidden, "forbidden", "unexpected host")
-		case origin != "" && !slices.Contains(s.origins, origin), r.Header.Get("Sec-Fetch-Site") == "cross-site":
+		case origin != "" && !slices.Contains(s.Origins, origin), r.Header.Get("Sec-Fetch-Site") == "cross-site":
 			writeError(w, http.StatusForbidden, "forbidden", "unexpected origin")
-		case subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) != 1:
+		case strings.HasPrefix(r.URL.Path, "/api/") && !s.authorized(r):
 			writeError(w, http.StatusUnauthorized, "unauthorized", "a bearer token is required")
 		default:
 			w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -203,35 +335,6 @@ func operations(*http.Request) (any, error) {
 	return items, nil
 }
 
-func (s *Server) list(*http.Request) (any, error) {
-	type item struct {
-		File     string           `json:"file"`
-		Name     string           `json:"name"`
-		Modified time.Time        `json:"modified"`
-		Settings project.Settings `json:"settings"`
-	}
-	found, err := os.ReadDir(s.paths.Root())
-	if err != nil {
-		return nil, err
-	}
-	items := []item{}
-	for _, f := range found {
-		if f.IsDir() || !strings.EqualFold(filepath.Ext(f.Name()), ".json") || strings.HasPrefix(f.Name(), ".") {
-			continue
-		}
-		info, err := f.Info()
-		if err != nil {
-			continue
-		}
-		// Other JSON files in the folder are simply not projects.
-		if p, err := store.Load(filepath.Join(s.paths.Root(), f.Name())); err == nil {
-			items = append(items, item{f.Name(), p.Name, info.ModTime(), p.Settings})
-		}
-	}
-	slices.SortFunc(items, func(a, b item) int { return b.Modified.Compare(a.Modified) })
-	return items, nil
-}
-
 func (s *Server) create(r *http.Request) (any, error) {
 	var in struct {
 		File     string            `json:"file"`
@@ -241,7 +344,7 @@ func (s *Server) create(r *http.Request) (any, error) {
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
-	path, err := s.paths.Project(in.File)
+	path, err := s.Paths.Project(in.File)
 	if err != nil {
 		return nil, invalid("%v", err)
 	}
@@ -257,7 +360,7 @@ func (s *Server) create(r *http.Request) (any, error) {
 
 func (s *Server) withProject(f func(*http.Request, string) (any, error)) func(*http.Request) (any, error) {
 	return func(r *http.Request) (any, error) {
-		path, err := s.paths.Project(r.PathValue("name"))
+		path, err := s.Paths.Project(r.PathValue("name"))
 		if err != nil {
 			return nil, invalid("%v", err)
 		}
@@ -270,12 +373,12 @@ func (s *Server) edit(r *http.Request, path string) (any, error) {
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	return value(store.Edit(r.Context(), path, edit.Env{CheckPath: s.paths.CheckMedia}, req))
+	return value(store.Edit(r.Context(), path, edit.Env{CheckPath: s.Paths.CheckMedia}, req))
 }
 
 // serveMedia streams an imported asset with range support for seeking.
 func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
-	path, err := s.paths.Project(r.PathValue("name"))
+	path, err := s.Paths.Project(r.PathValue("name"))
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, edit.CodeInvalid, err.Error())
 		return
@@ -291,12 +394,30 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A project file is untrusted input: its paths get the same check as imports.
-	file, err := s.paths.Media(filepath.Dir(path), a.Path)
+	file, err := s.Paths.Media(filepath.Dir(path), a.Path)
 	if err != nil {
 		writeError(w, http.StatusForbidden, edit.CodeMedia, err.Error())
 		return
 	}
+	if r.URL.Query().Has("proxy") && s.Proxies != nil {
+		if small := s.Proxies.File(*a); small != "" {
+			file = small
+		}
+	}
 	http.ServeFile(w, r, file)
+}
+
+// proxies reports the preview copies of large videos and, when asked to, makes them.
+func (s *Server) proxies(create bool) http.HandlerFunc {
+	return s.handle(s.withProject(func(_ *http.Request, path string) (any, error) {
+		p, err := store.Load(path)
+		if err != nil || s.Proxies == nil {
+			return []proxy.State{}, err
+		}
+		return s.Proxies.States(p.Assets, create, func(a project.Asset) (string, error) {
+			return s.Paths.Media(filepath.Dir(path), a.Path)
+		}), nil
+	}))
 }
 
 // serveFrame draws one timeline position exactly as an export would.
@@ -313,7 +434,7 @@ func (s *Server) serveFrame(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	png, err := s.renders.Frame(r.Context(), r.PathValue("name"), render.Options{ShortSide: size}, at)
+	png, err := s.Renders.Frame(r.Context(), r.PathValue("name"), render.Options{ShortSide: size}, at)
 	if err != nil {
 		fail(w, err)
 		return
@@ -330,7 +451,7 @@ func (s *Server) upload(r *http.Request) (any, error) {
 	if err := workspace.FileName(name); err != nil {
 		return nil, invalid("%v", err)
 	}
-	dir, err := s.paths.Folder(mediaFolder)
+	dir, err := s.Paths.Folder(mediaFolder)
 	if err != nil {
 		return nil, err
 	}

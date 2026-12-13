@@ -1,11 +1,12 @@
 import { Grid2x2, Maximize, Pause, Play, SkipBack, SkipForward, StepBack, StepForward } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { IconButton, Menu, Button, Select, Tip } from '@/components/ui'
-import { frameAt, frameTime } from '@/model/time'
+import { cn, IconButton, Menu, Button, Select, Tip } from '@/components/ui'
+import { frameAt, frameTime, projectEnd } from '@/model/time'
 import { useEditor } from '@/state/editor'
 import { transport, usePlaying } from '@/state/transport'
 import { customize, performanceOf, useUi } from '@/state/ui'
 import { Timecode } from '@/timeline/Timeline'
+import { api } from '@/backend/api'
 import { Compositor } from './compositor'
 
 const ASPECTS = [
@@ -24,6 +25,66 @@ export function stepFrames(n: number) {
   transport.seek(frameTime(settings, Math.max(0, frameAt(settings, transport.timeUs) + n)))
 }
 
+/** The frame the export would have, drawn by the engine once the playhead rests. */
+function useStill(height: number) {
+  const project = useEditor((s) => s.project)
+  const source = useEditor((s) => s.source)
+  const ready = useEditor((s) => s.engine && !s.saving)
+  const on = useUi((s) => s.exactStills)
+  const playing = usePlaying()
+  const [still, setStill] = useState<string>()
+  useEffect(() => {
+    if (!on || playing || !ready || source.kind !== 'core' || !projectEnd(project)) return
+    let timer = 0
+    let abort: AbortController | undefined
+    const clear = () => {
+      clearTimeout(timer)
+      // Aborting also stops the engine, so old positions cost nothing.
+      abort?.abort()
+      setStill((old) => void (old && URL.revokeObjectURL(old)))
+    }
+    const ask = () => {
+      clear()
+      timer = window.setTimeout(async () => {
+        const { signal } = (abort = new AbortController())
+        try {
+          const at = Math.min(transport.timeUs, projectEnd(project) - 1)
+          const res = await fetch(api.frameUrl(source.file, at, height, project.revision), { signal })
+          if (!res.ok) return
+          const url = URL.createObjectURL(await res.blob())
+          if (signal.aborted) URL.revokeObjectURL(url)
+          else setStill(url)
+        } catch {
+          // Cancelled, or the core is gone; the browser's own picture stays.
+        }
+      }, 160)
+    }
+    ask()
+    const stop = transport.subscribe(ask)
+    return () => {
+      stop()
+      clear()
+    }
+  }, [project, source, ready, on, playing, height])
+  return still
+}
+
+/** Has preview copies made for large videos, and starts using them when they are ready. */
+function useProxies() {
+  const source = useEditor((s) => s.source)
+  const assets = useEditor((s) => s.project.assets.length)
+  const on = useUi((s) => s.proxies)
+  const waiting = useEditor((s) => s.proxies.some((p) => p.state === 'queued' || p.state === 'making'))
+  useEffect(() => {
+    if (source.kind === 'core') void useEditor.getState().syncProxies(on).catch(() => undefined)
+  }, [source, assets, on])
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setInterval(() => void useEditor.getState().syncProxies(false).catch(() => undefined), 1500)
+    return () => clearInterval(timer)
+  }, [waiting])
+}
+
 export function Preview() {
   const project = useEditor((s) => s.project)
   const { previewHeight, previewFps } = performanceOf(useUi())
@@ -33,6 +94,9 @@ export function Preview() {
   const stage = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const compositor = useRef<Compositor>(null)
+  const still = useStill(Math.min(previewHeight, 720))
+  const making = useEditor((s) => s.proxies.filter((p) => p.state === 'queued' || p.state === 'making').length)
+  useProxies()
   const [zoom, setZoom] = useState('fit')
   const [box, setBox] = useState({ w: 0, h: 0 })
 
@@ -60,6 +124,7 @@ export function Preview() {
         <div className="flex min-h-full min-w-fit items-center justify-center">
           <div className="relative shrink-0 shadow-[0_0_0_1px_var(--line)]" style={{ width: width * scale, height: height * scale }}>
             <canvas ref={canvas} className="block size-full" role="img" aria-label="Video preview" />
+            {still && <img src={still} alt="" className="pointer-events-none absolute inset-0 size-full" />}
             {safeAreas && (
               <div className="pointer-events-none absolute inset-0">
                 <div className="absolute inset-[5%] border border-white/60" />
@@ -74,9 +139,10 @@ export function Preview() {
       <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-1 border-t border-line bg-panel px-2 py-1">
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden whitespace-nowrap">
           <Timecode />
-          <Tip label="Shown by the browser's own media decoders. It approximates the result; the native engine is not connected yet.">
-            <span className="truncate rounded border border-warn/40 px-1.5 text-[11px] text-warn">Browser preview</span>
+          <Tip label={still ? 'Drawn by the render engine, exactly as the export will have it.' : 'Drawn live by the browser, close to the export. When playback rests in a saved project, the render engine draws the exact frame.'}>
+            <span className={cn('truncate rounded border px-1.5 text-[11px]', still ? 'border-teal/40 text-teal' : 'border-line text-dim')}>{still ? 'Engine frame' : 'Live preview'}</span>
           </Tip>
+          {making > 0 && <span className="truncate text-[11px] text-dim">Making {making} preview {making === 1 ? 'copy' : 'copies'}</span>}
         </div>
         <IconButton label="Go to start" shortcut="Home" onClick={() => transport.seek(0)}><SkipBack /></IconButton>
         <IconButton label="Previous frame" shortcut="←" onClick={() => stepFrames(-1)}><StepBack /></IconButton>

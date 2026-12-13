@@ -1,13 +1,13 @@
 import {
-  ArrowLeftToLine, ArrowRightToLine, AudioLines, Captions, Copy, Eye, EyeOff, Film, Layers, Lock, Magnet, Maximize2, Minus, Plus, Scissors, Trash2, Type, Unlock,
+  ArrowLeftToLine, ArrowRightToLine, AudioLines, Captions, Copy, Eye, EyeOff, Film, FoldHorizontal, Flag, Group, Layers, SlidersVertical, Ungroup, Lock, Magnet, Maximize2, Minus, Plus, Scissors, Snowflake, Trash2, Type, Unlock,
   Volume2, VolumeX,
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent, type ReactNode } from 'react'
 import { Button, cn, ContextMenu, IconButton, Menu, Slider, type MenuEntry } from '@/components/ui'
-import { endOf, findClip, fit, projectEnd, snapFrame, speedOf, timecode } from '@/model/time'
+import { endOf, findClip, fit, projectEnd, snapFrame, sourceSpan, speedOf, timecode } from '@/model/time'
 import type { Clip, Project, Track, TrackKind } from '@/model/types'
 import { TRANSITIONS } from '@/model/catalog'
-import { addAdjustment, applyTransition, copySelected, deleteSelected, duplicateSelected, paste, splitAtPlayhead, trimToPlayhead } from '@/state/commands'
+import { addAdjustment, addMarker, applyTransition, clearMarkers, copySelected, deleteSelected, duplicateSelected, freezeAtPlayhead, groupSelected, onSound, paste, selectedClips, splitAtPlayhead, trimToPlayhead, ungroupSelected } from '@/state/commands'
 import { dropOnTimeline } from '@/state/drag'
 import { useEditor } from '@/state/editor'
 import { transport, usePlaying, useTransport } from '@/state/transport'
@@ -25,7 +25,7 @@ const KIND_ICON: Record<TrackKind, ReactNode> = {
 
 type Drag =
   | { mode: 'scrub' }
-  | { mode: 'move' | 'start' | 'end'; clip: Clip; track: Track; x: number; moved: boolean; ghost?: Ghost; snapUs?: number }
+  | { mode: 'move' | 'start' | 'end'; clip: Clip; track: Track; x: number; moved: boolean; ghosts: Ghost[]; snapUs?: number; deltaUs: number }
 
 export function Timeline() {
   const project = useEditor((s) => s.project)
@@ -34,6 +34,7 @@ export function Timeline() {
   const select = useEditor((s) => s.select)
   const zoom = useUi((s) => s.zoom)
   const snapping = useUi((s) => s.snapping)
+  const ripple = useUi((s) => s.ripple)
   const theme = useUi((s) => s.theme)
   const perf = performanceOf(useUi())
   const rows = useMemo(() => rowsOf(project), [project])
@@ -74,7 +75,7 @@ export function Timeline() {
       drawTimeline(ctx, {
         project, rows, selection, colors: colors.current, showThumbs: perf.thumbnails, showWaves: perf.waveforms,
         view: { width: w, height: h, scrollX: sc.scrollLeft, scrollY: sc.scrollTop, zoom },
-        ghost: d && d.mode !== 'scrub' ? d.ghost : undefined, snapUs: d && d.mode !== 'scrub' ? d.snapUs : undefined,
+        ghosts: d && d.mode !== 'scrub' ? d.ghosts : [], snapUs: d && d.mode !== 'scrub' ? d.snapUs : undefined,
       })
       if (headers.current) headers.current.style.transform = `translateY(${-sc.scrollTop}px)`
       placePlayhead()
@@ -151,11 +152,11 @@ export function Timeline() {
   }
 
   /** Nearest snap target for any of the given edges, as an offset to apply. */
-  const snapOffset = (edges: number[], ignore: string) => {
+  const snapOffset = (edges: number[], ignore: string[]) => {
     if (!snapping) return
     const reach = (8 / zoom) * 1e6
-    const points = [0, transport.timeUs]
-    for (const t of project.tracks) for (const c of t.clips) if (c.id !== ignore) points.push(c.startUs, endOf(c))
+    const points = [0, transport.timeUs, ...(project.markers ?? []).map((m) => m.timeUs)]
+    for (const t of project.tracks) for (const c of t.clips) if (!ignore.includes(c.id)) points.push(c.startUs, endOf(c))
     let best: { by: number; at: number } | undefined
     for (const edge of edges) for (const at of points) {
       const by = at - edge
@@ -187,7 +188,7 @@ export function Timeline() {
       return
     }
     if (!selection.includes(clip.id)) select([clip.id])
-    if (!track.locked) drag.current = { mode, clip, track, x: e.clientX, moved: false }
+    if (!track.locked) drag.current = { mode, clip, track, x: e.clientX, moved: false, ghosts: [], deltaUs: 0 }
   }
 
   const onPointerMove = (e: PointerEvent) => {
@@ -203,17 +204,32 @@ export function Timeline() {
     d.moved = true
     const delta = ((e.clientX - d.x) / zoom) * 1e6
     d.snapUs = undefined
-    if (d.mode === 'move') {
+    const together = d.mode === 'move' ? selectedClips(project, selection).filter((f) => !f.track.locked) : []
+    if (together.length > 1) {
+      canvas.current!.style.cursor = 'grabbing'
+      const ids = together.map((f) => f.clip.id)
+      const first = Math.min(...together.map((f) => f.clip.startUs))
+      d.deltaUs = Math.max(-first, delta)
+      const snap = snapOffset(together.flatMap(({ clip }) => [clip.startUs + d.deltaUs, endOf(clip) + d.deltaUs]), ids)
+      if (snap && snap.by + d.deltaUs >= -first) {
+        d.deltaUs += snap.by
+        d.snapUs = snap.at
+      }
+      d.ghosts = together.map(({ clip, track }) => {
+        const moved = { ...clip, startUs: clip.startUs + d.deltaUs }
+        return { clip: moved, trackId: track.id, valid: !track.clips.some((c) => !ids.includes(c.id) && c.startUs < endOf(moved) - 1 && moved.startUs < endOf(c) - 1) }
+      })
+    } else if (d.mode === 'move') {
       canvas.current!.style.cursor = 'grabbing'
       const target = row && row.track.kind === d.track.kind && !row.track.locked ? row.track : d.track
       let want = Math.max(0, d.clip.startUs + delta)
-      const snap = snapOffset([want, want + d.clip.durationUs], d.clip.id)
+      const snap = snapOffset([want, want + d.clip.durationUs], [d.clip.id])
       if (snap) want += snap.by
       const startUs = fit(target, d.clip.durationUs, want, d.clip.id)
       if (snap && startUs === want) d.snapUs = snap.at
-      d.ghost = { clip: { ...d.clip, startUs }, trackId: target.id, valid: true }
+      d.ghosts = [{ clip: { ...d.clip, startUs }, trackId: target.id, valid: true }]
     } else {
-      d.ghost = { clip: trimmed(project, d.track, d.clip, d.mode, delta, snapOffset, (at) => void (d.snapUs = at)), trackId: d.track.id, valid: true }
+      d.ghosts = [{ clip: trimmed(project, d.track, d.clip, d.mode, delta, ripple, snapOffset, (at) => void (d.snapUs = at)), trackId: d.track.id, valid: true }]
     }
     draw()
   }
@@ -221,16 +237,21 @@ export function Timeline() {
   const finish = async (cancel: boolean) => {
     const d = drag.current
     if (!d) return
-    if (d.mode === 'scrub' || !d.ghost || cancel) {
+    if (d.mode === 'scrub' || !d.ghosts.length || cancel || d.ghosts.some((g) => !g.valid)) {
       drag.current = null
       return draw()
     }
-    const { clip, trackId } = d.ghost
+    if (d.ghosts.length > 1) {
+      if (d.deltaUs) await run([{ op: 'clip.shift', params: { clipIds: d.ghosts.map((g) => g.clip.id), deltaUs: Math.round(d.deltaUs) } }], `Move ${d.ghosts.length} clips`)
+      if (drag.current === d) drag.current = null
+      return draw()
+    }
+    const { clip, trackId } = d.ghosts[0]
     const label = d.mode === 'move' ? 'Move clip' : 'Trim clip'
     const params =
       d.mode === 'move'
         ? { clipId: clip.id, startUs: Math.round(clip.startUs), ...(trackId !== d.track.id && { trackId }) }
-        : { clipId: clip.id, edge: d.mode, toUs: Math.round(d.mode === 'start' ? clip.startUs : endOf(clip)) }
+        : { clipId: clip.id, edge: d.mode, toUs: Math.round(d.mode === 'start' ? clip.startUs : endOf(clip)), ripple }
     const changed = trackId !== d.track.id || clip.startUs !== d.clip.startUs || clip.durationUs !== d.clip.durationUs
     // The ghost stays visible until the edit lands, so the clip never flickers back.
     if (changed) await run([{ op: d.mode === 'move' ? 'clip.move' : 'clip.trim', params }], label)
@@ -259,11 +280,21 @@ export function Timeline() {
     '-',
     ...(one?.track.kind === 'video'
       ? ([
+          { label: 'Freeze frame', icon: <Snowflake />, disabled: !one.clip.assetId, onSelect: () => void freezeAtPlayhead() },
+          { label: 'Reverse', checked: !!one.clip.reverse, disabled: !one.clip.assetId || one.clip.freeze, onSelect: () => void run([{ op: 'clip.reverse', params: { clipId: one.clip.id, forward: !!one.clip.reverse } }], 'Reverse clip') },
+          '-',
           ...TRANSITIONS.slice(0, 3).map((t) => ({ label: `Transition: ${t.name}`, checked: one.clip.transition?.type === t.id, onSelect: () => void applyTransition(t.id) })),
           { label: 'Remove transition', disabled: !one.clip.transition, onSelect: () => void applyTransition(undefined) },
           '-',
         ] as MenuEntry[])
       : []),
+    { label: 'Group', shortcut: 'Ctrl+G', icon: <Group />, disabled: selection.length < 2, onSelect: groupSelected },
+    { label: 'Ungroup', shortcut: 'Ctrl+Shift+G', icon: <Ungroup />, disabled: !selectedClips(project, selection).some((f) => f.clip.group), onSelect: ungroupSelected },
+    { label: 'Extract audio', icon: <AudioLines />, disabled: one?.track.kind !== 'video', onSelect: () => onSound('clip.detach', 'Extract audio') },
+    { label: 'Mark beats', disabled: !one?.clip.assetId, onSelect: () => onSound('marker.beats', 'Mark beats') },
+    { label: 'Add marker', shortcut: 'M', icon: <Flag />, onSelect: addMarker },
+    { label: 'Delete all markers', disabled: !project.markers?.length, onSelect: clearMarkers },
+    '-',
     { label: 'Delete', shortcut: 'Del', icon: <Trash2 />, disabled: none, onSelect: () => deleteSelected() },
     { label: 'Ripple delete', shortcut: 'Shift+Del', disabled: none, onSelect: () => deleteSelected(true) },
   ]
@@ -335,34 +366,37 @@ export function Timeline() {
 
 /** The clip with one edge dragged, kept within its neighbours and source media. */
 function trimmed(
-  p: Project, track: Track, clip: Clip, edge: 'start' | 'end', delta: number,
-  snapOffset: (edges: number[], ignore: string) => { by: number; at: number } | undefined, onSnap: (at: number) => void,
+  p: Project, track: Track, clip: Clip, edge: 'start' | 'end', delta: number, ripple: boolean,
+  snapOffset: (edges: number[], ignore: string[]) => { by: number; at: number } | undefined, onSnap: (at: number) => void,
 ): Clip {
   const asset = p.assets.find((a) => a.id === clip.assetId)
-  const timed = asset?.kind === 'video' || asset?.kind === 'audio'
+  const timed = (asset?.kind === 'video' || asset?.kind === 'audio') && !clip.freeze
   const speed = speedOf(clip)
+  // Source left beyond each edge; a reversed clip has them the other way round.
+  const spare = [clip.sourceStartUs, (asset?.durationUs ?? 0) - clip.sourceStartUs - sourceSpan(clip)]
+  if (clip.reverse) spare.reverse()
   const frame = (p.settings.fps.den / p.settings.fps.num) * 1e6
   const others = track.clips.filter((c) => c.id !== clip.id)
   const end = endOf(clip)
   let at = (edge === 'start' ? clip.startUs : end) + delta
-  const snap = snapOffset([at], clip.id)
+  const snap = snapOffset([at], [clip.id])
   if (snap) at += snap.by
   const wanted = at
   if (edge === 'start') {
-    const floor = Math.max(0, ...others.filter((c) => endOf(c) <= clip.startUs).map(endOf), timed ? clip.startUs - clip.sourceStartUs / speed : 0)
+    const floor = Math.max(0, ...others.filter((c) => endOf(c) <= clip.startUs).map(endOf), timed ? clip.startUs - spare[0] / speed : 0)
     at = Math.min(end - frame, Math.max(floor, at))
     if (track.kind !== 'audio') at = snapFrame(p.settings, at)
     if (at < floor) at += frame
   } else {
-    const next = Math.min(...others.filter((c) => c.startUs >= end).map((c) => c.startUs))
-    const media = timed ? clip.startUs + (asset.durationUs - clip.sourceStartUs) / speed : Infinity
+    const next = ripple ? Infinity : Math.min(...others.filter((c) => c.startUs >= end).map((c) => c.startUs))
+    const media = timed ? end + spare[1] / speed : Infinity
     at = Math.max(clip.startUs + frame, Math.min(next, media, at))
     if (track.kind !== 'audio') at = snapFrame(p.settings, at)
     if (at > Math.min(next, media)) at -= frame
   }
   if (snap && Math.abs(at - wanted) < frame) onSnap(snap.at)
   if (edge === 'end') return { ...clip, durationUs: at - clip.startUs }
-  return { ...clip, startUs: at, durationUs: end - at, sourceStartUs: Math.max(0, clip.sourceStartUs + (at - clip.startUs) * speed) }
+  return { ...clip, startUs: at, durationUs: end - at, sourceStartUs: clip.reverse || clip.freeze ? clip.sourceStartUs : Math.max(0, clip.sourceStartUs + (at - clip.startUs) * speed) }
 }
 
 const TrackHeader = memo(({ track, height }: { track: Track; height: number }) => {
@@ -406,6 +440,9 @@ function TimelineBar({ onZoom, onFit }: { onZoom: (z: number) => void; onFit: ()
   const zoom = useUi((s) => s.zoom)
   const snapping = useUi((s) => s.snapping)
   const none = useEditor((s) => !s.selection.length)
+  const ripple = useUi((s) => s.ripple)
+  const mixerOpen = useUi((s) => s.mixerOpen)
+  const mixer = mixerOpen && none
   return (
     <div className="flex h-9 shrink-0 items-center gap-0.5 border-b border-line px-2">
       <IconButton label="Split at playhead" shortcut="S" onClick={splitAtPlayhead}><Scissors /></IconButton>
@@ -415,6 +452,11 @@ function TimelineBar({ onZoom, onFit }: { onZoom: (z: number) => void; onFit: ()
       <IconButton label="Delete" shortcut="Del" disabled={none} onClick={() => deleteSelected()}><Trash2 /></IconButton>
       <div className="mx-1.5 h-4 w-px bg-line" />
       <IconButton label="Add adjustment layer" onClick={() => void addAdjustment()}><Layers /></IconButton>
+      <IconButton label="Ripple editing" shortcut="R" active={ripple} onClick={() => useUi.setState({ ripple: !ripple })}><FoldHorizontal /></IconButton>
+      <IconButton label="Audio mixer" active={mixer} onClick={() => {
+        if (!mixer) useEditor.getState().select([])
+        useUi.setState({ mixerOpen: !mixer })
+      }}><SlidersVertical /></IconButton>
       <IconButton label="Snapping" shortcut="N" active={snapping} onClick={() => useUi.setState({ snapping: !snapping })}><Magnet /></IconButton>
       <div className="flex-1" />
       <IconButton label="Zoom out" shortcut="-" onClick={() => onZoom(zoom / 1.4)}><Minus /></IconButton>

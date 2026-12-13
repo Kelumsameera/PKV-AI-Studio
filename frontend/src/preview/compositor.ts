@@ -1,7 +1,9 @@
 // Browser preview compositor (development adapter). It plays media with HTML video
-// and audio elements and draws to a 2D canvas. The native engine will replace it:
-// it is approximate, and it is never used for export.
-import { endOf, projectEnd, propAt, speedOf } from '@/model/time'
+// and audio elements and draws to a 2D canvas while playing. Paused frames and exports
+// come from the native engine, which this only approximates.
+import { effectAmount } from '@/model/catalog'
+import { endOf, projectEnd, propAt, sourceTime, speedAt } from '@/model/time'
+import * as audio from './audio'
 import type { Asset, Clip, NumericProp, Project, Props, TextStyle, Track } from '@/model/types'
 import { defaults } from '@/model/types'
 import { transport } from '@/state/transport'
@@ -27,6 +29,8 @@ export class Compositor {
   private ctx: CanvasRenderingContext2D
   private scratch = document.createElement('canvas')
   private grain?: HTMLCanvasElement
+  private channel?: HTMLCanvasElement
+  private sharp?: { node: SVGFilterElement; key: string }
   private players = new Map<string, Player>()
   private images = new Map<string, HTMLImageElement>()
   private filters = new Map<string, { node: SVGFilterElement; key: string }>()
@@ -112,6 +116,7 @@ export class Compositor {
       } else this.drawLayer(layer)
     }
     for (const id of [...this.players.keys()]) if (!needed.has(id)) this.release(id)
+    audio.update(p)
     for (const id of [...this.filters.keys()]) {
       if (!p.tracks.some((t) => t.clips.some((c) => c.id === id))) {
         this.filters.get(id)!.node.remove()
@@ -138,16 +143,18 @@ export class Compositor {
       const el = this.player(clip.id, asset)
       const inside = now >= clip.startUs
       const localUs = Math.max(0, now - clip.startUs)
-      const target = Math.min((clip.sourceStartUs + localUs * speedOf(clip)) / 1e6, asset.durationUs / 1e6 - 0.02)
-      el.playbackRate = clamp(speedOf(clip), 0.0625, 16)
+      const target = Math.min(sourceTime(clip, localUs) / 1e6, asset.durationUs / 1e6 - 0.02)
+      el.playbackRate = clamp(speedAt(clip, localUs), 0.0625, 16)
 
       const fadeIn = clip.props?.fadeInUs ? clamp(localUs / clip.props.fadeInUs) : 1
       const fadeOut = clip.props?.fadeOutUs ? clamp((clip.durationUs - localUs) / clip.props.fadeOutUs) : 1
       const gain = inside && localUs < clip.durationUs ? (propAt(clip, 'volume', localUs) / 100) * fadeIn * fadeOut : 0
-      el.muted = !audible || !asset.hasAudio
-      el.volume = clamp(gain)
+      const sounding = audible && asset.hasAudio && !clip.reverse && !clip.freeze
+      el.muted = !sounding
+      if (sounding) audio.play(el, track, gain)
 
-      const running = transport.playing && inside && target < asset.durationUs / 1e6 - 0.05
+      // Browsers cannot play backwards, so a reversed clip steps through still frames without sound.
+      const running = transport.playing && inside && !clip.reverse && !clip.freeze && target < asset.durationUs / 1e6 - 0.05
       const drift = Math.abs(el.currentTime - target)
       if (running) {
         if (drift > 0.25 && !el.seeking) el.currentTime = target
@@ -177,6 +184,7 @@ export class Compositor {
     if (!el) return
     for (const event of ['seeked', 'loadeddata'] as const) el.removeEventListener(event, this.invalidate)
     el.pause()
+    audio.drop(el)
     el.removeAttribute('src')
     el.load() // frees the decoder
     this.players.delete(id)
@@ -201,32 +209,37 @@ export class Compositor {
 
   // --- Drawing --------------------------------------------------------------
 
-  private drawLayer(layer: Layer, alpha = 1, dx = 0, dy = 0, zoom = 1, blur = 0) {
+  private drawLayer(layer: Layer, alpha = 1, dx = 0, dy = 0, zoom = 1, blur = 0, turn = 0) {
     const { ctx, canvas } = this
     const { clip, localUs } = layer
     const value = (k: NumericProp) => propAt(clip, k, localUs)
     const effects = clip.effects ?? []
+    // 1 is an effect's normal look, 0 means off.
+    const fx = (e: string) => (effects.includes(e) ? value(effectAmount(e)!) / 100 : 0)
     const [w, h] = [canvas.width, canvas.height]
 
     if (!clip.assetId && !clip.text) {
-      this.grade(clip, value, effects)
-      this.overlays(effects, localUs)
+      this.grade(clip, value, fx)
+      this.overlays(effects, fx, localUs)
       return
     }
     const opacity = (value('opacity') / 100) * alpha
     if (opacity <= 0) return
     let [x, y] = [(value('x') / 100) * w + dx * w, (value('y') / 100) * h + dy * h]
-    if (effects.includes('shake')) {
-      const t = localUs / 1e6
-      x += (Math.sin(t * 31) + Math.sin(t * 47 + 1)) * w * 0.004
-      y += (Math.sin(t * 37 + 2) + Math.sin(t * 53)) * h * 0.005
-    }
+    const t = localUs / 1e6
+    const [shake, handheld] = [fx('shake'), fx('handheld')]
+    x += (Math.sin(t * 31) + Math.sin(t * 47 + 1)) * w * 0.004 * shake
+    y += (Math.sin(t * 37 + 2) + Math.sin(t * 53)) * h * 0.005 * shake
+    x += (Math.sin(t * 1.7) + 0.6 * Math.sin(t * 2.9 + 1)) * w * 0.006 * handheld
+    y += (Math.sin(t * 1.3 + 2) + 0.6 * Math.sin(t * 2.3)) * h * 0.008 * handheld
+    turn += Math.sin(t * 1.1 + 0.5) * 0.5 * handheld
+    zoom *= 1 + 0.05 * handheld
     ctx.save()
     ctx.globalAlpha = opacity
     const [ax, ay] = [(value('anchorX') / 100 - 0.5) * w, (value('anchorY') / 100 - 0.5) * h]
     const scale = (value('scale') / 100) * zoom
     ctx.translate(w / 2 + x + ax, h / 2 + y + ay)
-    ctx.rotate((value('rotation') * Math.PI) / 180)
+    ctx.rotate(((value('rotation') + turn) * Math.PI) / 180)
     ctx.scale(effects.includes('mirror') ? -scale : scale, scale)
     ctx.translate(-ax, -ay)
 
@@ -234,14 +247,14 @@ export class Compositor {
       ctx.filter = blur ? `blur(${blur * h}px)` : 'none'
       this.drawText(clip.text, localUs, clip.durationUs, opacity)
     } else {
-      ctx.filter = this.filterFor(clip, value, effects, blur) || 'none'
-      this.drawMedia(layer, value, effects)
+      ctx.filter = this.filterFor(clip, value, fx, blur) || 'none'
+      this.drawMedia(layer, value, fx)
     }
     ctx.restore()
-    if (effects.length && clip.assetId) this.overlays(effects, localUs)
+    if (effects.length && clip.assetId) this.overlays(effects, fx, localUs)
   }
 
-  private drawMedia(layer: Layer, value: (k: NumericProp) => number, effects: string[]) {
+  private drawMedia(layer: Layer, value: (k: NumericProp) => number, fx: (e: string) => number) {
     const { ctx, canvas } = this
     const src = this.source(layer)
     const { asset, clip } = layer
@@ -263,14 +276,15 @@ export class Compositor {
     const [l, t, r, b] = [value('cropL'), value('cropT'), value('cropR'), value('cropB')].map((v) => clamp(v / 100))
     if (l + r >= 1 || t + b >= 1) return
     const mask = clip.props?.mask ?? 'none'
+    const blocks = fx('pixelate')
     const paint = (c: CanvasRenderingContext2D, image: CanvasImageSource) => {
-      if (effects.includes('pixelate')) c.imageSmoothingEnabled = false
+      if (blocks > 0.02) c.imageSmoothingEnabled = false
       c.drawImage(image, l * sw, t * sh, (1 - l - r) * sw, (1 - t - b) * sh,
         -w / 2 + l * w, -h / 2 + t * h, (1 - l - r) * w, (1 - t - b) * h)
       c.imageSmoothingEnabled = true
     }
     let image = src
-    if (effects.includes('pixelate')) image = this.pixelated(src, sw, sh)
+    if (blocks > 0.02) image = this.pixelated(src, sw, sh, Math.min(sh, Math.max(2, Math.round(36 / blocks))))
     if (mask === 'none') paint(ctx, image)
     else {
       // Masked media is cut out on a scratch canvas, then drawn with the clip's transform.
@@ -293,17 +307,18 @@ export class Compositor {
       s.fill()
       ctx.drawImage(this.scratch, -cw / 2, -ch / 2)
     }
-    if (effects.includes('glow')) {
+    const glow = clamp(fx('glow') * 0.55)
+    if (glow > 0) {
       ctx.globalCompositeOperation = 'screen'
-      ctx.globalAlpha *= 0.55
+      ctx.globalAlpha *= glow
       ctx.filter = `blur(${h * 0.035}px) brightness(0.9) contrast(1.5)`
       paint(ctx, image)
     }
   }
 
-  private pixelated(src: CanvasImageSource, sw: number, sh: number) {
+  private pixelated(src: CanvasImageSource, sw: number, sh: number, rows: number) {
     const s = this.scratch.getContext('2d')!
-    const [tw, th] = [Math.max(1, Math.round((36 * sw) / sh)), 36]
+    const [tw, th] = [Math.max(1, Math.round((rows * sw) / sh)), rows]
     s.setTransform(1, 0, 0, 1, 0, 0)
     s.filter = 'none'
     s.globalCompositeOperation = 'copy'
@@ -319,8 +334,8 @@ export class Compositor {
   }
 
   /** Applies an adjustment layer to everything drawn so far. */
-  private grade(clip: Clip, value: (k: NumericProp) => number, effects: string[]) {
-    const filter = this.filterFor(clip, value, effects, 0)
+  private grade(clip: Clip, value: (k: NumericProp) => number, fx: (e: string) => number) {
+    const filter = this.filterFor(clip, value, fx, 0)
     const { ctx, canvas, scratch } = this
     if (!filter) return
     const s = scratch.getContext('2d')!
@@ -336,24 +351,27 @@ export class Compositor {
     ctx.restore()
   }
 
-  private filterFor(clip: Clip, value: (k: NumericProp) => number, effects: string[], blur: number) {
+  private filterFor(clip: Clip, value: (k: NumericProp) => number, fx: (e: string) => number, blur: number) {
     const parts: string[] = []
     const tone = this.toneCurve(clip.id, value)
     if (tone) parts.push(tone)
     const saturation = value('saturation')
     if (saturation) parts.push(`saturate(${1 + saturation / 100})`)
-    if (effects.includes('mono')) parts.push('grayscale(1)')
-    if (effects.includes('sepia')) parts.push('sepia(0.85)')
-    const radius = blur + (effects.includes('blur') ? 0.012 : 0)
+    if (value('hue')) parts.push(`hue-rotate(${value('hue')}deg)`)
+    const [mono, sepia] = [clamp(fx('mono')), clamp(fx('sepia') * 0.85)]
+    if (mono) parts.push(`grayscale(${mono})`)
+    if (sepia) parts.push(`sepia(${sepia})`)
+    const radius = blur + fx('blur') * 0.012
     if (radius) parts.push(`blur(${radius * this.canvas.height}px)`)
     return parts.join(' ')
   }
 
   /** Builds one lookup table per channel for every tonal adjustment. */
   private toneCurve(id: string, value: (k: NumericProp) => number) {
-    const [ex, br, co, te, hi, sh] = (['exposure', 'brightness', 'contrast', 'temperature', 'highlights', 'shadows'] as const).map((k) => value(k) / 100)
-    if (!ex && !br && !co && !te && !hi && !sh) return ''
-    const key = [ex, br, co, te, hi, sh].map((v) => v.toFixed(3)).join()
+    const tones = (['exposure', 'brightness', 'contrast', 'temperature', 'highlights', 'shadows', 'tint', 'whites', 'blacks'] as const).map((k) => value(k) / 100)
+    const [ex, br, co, te, hi, sh, ti, wh, bl] = tones
+    if (tones.every((v) => !v)) return ''
+    const key = tones.map((v) => v.toFixed(3)).join()
     let f = this.filters.get(id)
     if (f?.key !== key) {
       const table = (gain: number) =>
@@ -361,13 +379,13 @@ export class Compositor {
           let v = (i / 32) * 2 ** (ex * 2) * gain + br * 0.4
           v = (v - 0.5) * (co < 0 ? 1 + co * 0.8 : 1 + co * 1.5) + 0.5
           const c = clamp(v)
-          v += sh * 0.35 * c * (1 - c) ** 2 * 4 + hi * 0.35 * c ** 2 * (1 - c) * 4
+          v += sh * 0.35 * c * (1 - c) ** 2 * 4 + hi * 0.35 * c ** 2 * (1 - c) * 4 + wh * 0.3 * c ** 3 + bl * 0.3 * (1 - c) ** 3
           return clamp(v).toFixed(4)
         }).join(' ')
       const node = f?.node ?? document.createElementNS('http://www.w3.org/2000/svg', 'filter')
       node.id = `tone-${id.replace(/[^\w-]/g, '_')}`
       node.setAttribute('color-interpolation-filters', 'sRGB')
-      node.innerHTML = `<feComponentTransfer><feFuncR type="table" tableValues="${table(1 + te * 0.22)}"/><feFuncG type="table" tableValues="${table(1 + te * 0.03)}"/><feFuncB type="table" tableValues="${table(1 - te * 0.28)}"/></feComponentTransfer>`
+      node.innerHTML = `<feComponentTransfer><feFuncR type="table" tableValues="${table(1 + te * 0.22 + ti * 0.08)}"/><feFuncG type="table" tableValues="${table(1 + te * 0.03 - ti * 0.16)}"/><feFuncB type="table" tableValues="${table(1 - te * 0.28 + ti * 0.08)}"/></feComponentTransfer>`
       if (!f) this.svg.append(node)
       f = { node, key }
       this.filters.set(id, f)
@@ -375,22 +393,24 @@ export class Compositor {
     return `url(#${f.node.id})`
   }
 
-  private overlays(effects: string[], localUs: number) {
+  private overlays(effects: string[], fx: (e: string) => number, localUs: number) {
     const { ctx, canvas } = this
     const [w, h] = [canvas.width, canvas.height]
     const t = localUs / 1e6
     ctx.save()
     for (const e of effects) {
+      const k = e === 'mirror' ? 0 : fx(e)
+      if (k <= 0) continue
       ctx.globalCompositeOperation = 'source-over'
       ctx.globalAlpha = 1
       if (e === 'vignette') {
         const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) / 2)
         g.addColorStop(0, 'rgba(0,0,0,0)')
-        g.addColorStop(1, 'rgba(0,0,0,0.6)')
+        g.addColorStop(1, `rgba(0,0,0,${clamp(0.6 * k)})`)
         ctx.fillStyle = g
         ctx.fillRect(0, 0, w, h)
       } else if (e === 'letterbox') {
-        const bar = (h - w / 2.39) / 2
+        const bar = Math.min(h / 2, ((h - w / 2.39) / 2) * k)
         ctx.fillStyle = '#000'
         if (bar > 0) {
           ctx.fillRect(0, 0, w, bar)
@@ -398,20 +418,84 @@ export class Compositor {
         }
       } else if (e === 'grain') {
         ctx.globalCompositeOperation = 'overlay'
-        ctx.globalAlpha = 0.28
+        ctx.globalAlpha = clamp(0.28 * k)
         const frame = Math.floor(t * 24)
         const tile = (this.grain ??= noiseTile())
         for (let x = -((frame * 97) % 256); x < w; x += 256) for (let y = -((frame * 61) % 256); y < h; y += 256) ctx.drawImage(tile, x, y)
       } else if (e === 'leak') {
         ctx.globalCompositeOperation = 'screen'
-        this.leak(0.5 + 0.35 * Math.sin(t * 1.3), w * (0.5 + 0.5 * Math.sin(t * 0.6)))
+        this.leak(clamp((0.5 + 0.35 * Math.sin(t * 1.3)) * k), w * (0.5 + 0.5 * Math.sin(t * 0.6)))
       } else if (e === 'flicker') {
-        ctx.globalAlpha = 0.1 + 0.1 * Math.sin(t * 43) * Math.sin(t * 29)
+        ctx.globalAlpha = clamp((0.1 + 0.1 * Math.sin(t * 43) * Math.sin(t * 29)) * k)
         ctx.fillStyle = '#000'
         ctx.fillRect(0, 0, w, h)
-      }
+      } else if (e === 'rgb') this.split(Math.round(0.004 * w * k))
+      else if (e === 'sharpen') this.sharpen(0.15 * k)
+      else if (e === 'flare') this.flare(clamp(k), t)
     }
     ctx.restore()
+  }
+
+  /** Copies the canvas to the scratch canvas. */
+  private copy() {
+    const s = this.scratch.getContext('2d')!
+    s.setTransform(1, 0, 0, 1, 0, 0)
+    s.filter = 'none'
+    s.globalCompositeOperation = 'copy'
+    s.drawImage(this.canvas, 0, 0)
+    s.globalCompositeOperation = 'source-over'
+  }
+
+  /** Red moves left and blue moves right, as in the engine. */
+  private split(shift: number) {
+    if (shift <= 0) return
+    const { ctx, canvas } = this
+    const channel = (this.channel ??= document.createElement('canvas'))
+    if (channel.width !== canvas.width || channel.height !== canvas.height) [channel.width, channel.height] = [canvas.width, canvas.height]
+    this.copy()
+    const c = channel.getContext('2d')!
+    ctx.fillStyle = '#000'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.globalCompositeOperation = 'lighter'
+    for (const [color, x] of [['#f00', -shift], ['#0f0', 0], ['#00f', shift]] as const) {
+      c.globalCompositeOperation = 'copy'
+      c.drawImage(this.scratch, 0, 0)
+      c.globalCompositeOperation = 'multiply'
+      c.fillStyle = color
+      c.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.drawImage(channel, x, 0)
+    }
+  }
+
+  private sharpen(weight: number) {
+    const key = weight.toFixed(3)
+    if (this.sharp?.key !== key) {
+      const node = this.sharp?.node ?? document.createElementNS('http://www.w3.org/2000/svg', 'filter')
+      node.id = 'preview-sharpen'
+      node.setAttribute('color-interpolation-filters', 'sRGB')
+      node.innerHTML = `<feConvolveMatrix order="3" divisor="1" edgeMode="duplicate" preserveAlpha="true" kernelMatrix="0 ${-weight} 0 ${-weight} ${1 + 4 * weight} ${-weight} 0 ${-weight} 0"/>`
+      if (!this.sharp) this.svg.append(node)
+      this.sharp = { node, key }
+    }
+    this.copy()
+    this.ctx.filter = 'url(#preview-sharpen)'
+    this.ctx.drawImage(this.scratch, 0, 0)
+    this.ctx.filter = 'none'
+  }
+
+  private flare(k: number, t: number) {
+    const { ctx, canvas } = this
+    const [w, h] = [canvas.width, canvas.height]
+    const [x, y] = [w * (0.28 + 0.08 * Math.sin(t * 0.5)), h * 0.24]
+    const [cx, cy] = [w / 2 - x, h / 2 - y]
+    ctx.globalCompositeOperation = 'screen'
+    for (const [along, radius, ...rgb] of [[0, 0.42, 0.9, 0.72, 0.45], [0, 0.07, 1, 1, 0.95], [0.7, 0.05, 0.1, 0.28, 0.4], [1.5, 0.09, 0.3, 0.16, 0.36], [1.9, 0.14, 0.1, 0.26, 0.2]]) {
+      const [px, py] = [x + cx * along, y + cy * along]
+      const g = ctx.createRadialGradient(px, py, 0, px, py, radius * w)
+      for (let i = 0; i <= 8; i++) g.addColorStop(i / 8, `rgb(${rgb.map((v) => Math.round(255 * v * k * (1 - (i / 8) ** 2) ** 3)).join()})`)
+      ctx.fillStyle = g
+      ctx.fillRect(px - radius * w, py - radius * w, radius * w * 2, radius * w * 2)
+    }
   }
 
   private leak(strength: number, x: number) {
@@ -429,7 +513,7 @@ export class Compositor {
     const { ctx, canvas } = this
     const [w, h] = [canvas.width, canvas.height]
     const e = ease(t)
-    const old = (alpha = 1, dx = 0, zoom = 1, blur = 0) => prev && this.drawLayer(prev, alpha, dx, 0, zoom, blur)
+    const old = (alpha = 1, dx = 0, zoom = 1, blur = 0, turn = 0) => prev && this.drawLayer(prev, alpha, dx, 0, zoom, blur, turn)
     const cover = (color: string, alpha: number) => {
       ctx.save()
       ctx.globalAlpha = clamp(alpha)
@@ -448,9 +532,10 @@ export class Compositor {
     }
     switch (type) {
       case 'fade-black':
+      case 'fade-white':
         if (t < 0.5) old()
         else this.drawLayer(next)
-        return cover('#000', 1 - Math.abs(t - 0.5) * 2)
+        return cover(type === 'fade-black' ? '#000' : '#fff', 1 - Math.abs(t - 0.5) * 2)
       case 'flash':
         if (t < 0.35) old()
         else this.drawLayer(next)
@@ -486,6 +571,20 @@ export class Compositor {
       case 'zoom':
         old(1, 0, 1 + e * 0.6)
         return this.drawLayer(next, e, 0, 0, 0.8 + e * 0.2)
+      case 'zoom-out':
+        old()
+        return this.drawLayer(next, e, 0, 0, 1.6 - e * 0.6)
+      case 'spin': {
+        const blur = Math.sin(Math.PI * t) * 0.012
+        if (t < 0.5) old(1, 0, 1 + e * 1.6, blur, e * 90)
+        else this.drawLayer(next, 1, 0, 0, 1 + (1 - e) * 1.6, blur, (e - 1) * 90)
+        return
+      }
+      case 'blur': {
+        const blur = Math.sin(Math.PI * t) * 0.035
+        old(1, 0, 1, blur)
+        return this.drawLayer(next, e, 0, 0, 1, blur)
+      }
       default:
         old()
         return this.drawLayer(next, e)

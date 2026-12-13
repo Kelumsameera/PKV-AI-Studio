@@ -1,0 +1,49 @@
+package store
+
+import (
+	"context"
+	"testing"
+
+	"pkv-ai-studio/internal/edit"
+	"pkv-ai-studio/internal/project"
+)
+
+func TestShiftGroupAndDetach(t *testing.T) {
+	path := setup(t)
+	// Neighbours may move through each other's old place, as one step.
+	commit(t, path, op("clip.group", `{"clipIds":["1","2"]}`), op("clip.shift", `{"clipIds":["1","2"],"deltaUs":1000000}`))
+	v := clips(t, path, 0)
+	if v[0].StartUS != 1_000_000 || v[1].StartUS != 5_000_000 || v[0].Group == "" || v[0].Group != v[1].Group {
+		t.Fatalf("got %+v", v)
+	}
+	if _, err := Edit(context.Background(), path, env, Request{Operations: []edit.Operation{op("clip.shift", `{"clipIds":["1"],"deltaUs":500000}`)}}); err == nil {
+		t.Error("a shift onto another clip was accepted")
+	}
+	commit(t, path, op("clip.ungroup", `{"clipId":"2"}`), op("clip.update", `{"clipId":"1","props":{"volume":80}}`), op("clip.detach", `{"clipId":"1","newId":"s"}`))
+	sound, video := clips(t, path, 0), clips(t, path, 1)
+	if len(sound) != 1 || sound[0].ID != "s" || sound[0].StartUS != 1_000_000 || sound[0].Props["volume"] != 80 || video[0].Props["volume"] != 0 || video[0].Group != "" {
+		t.Fatalf("got %+v and %+v", sound, video)
+	}
+}
+
+func TestTrackAudioAndMarkers(t *testing.T) {
+	path := setup(t)
+	commit(t, path, op("track.add", `{"id":"voice","kind":"audio"}`), op("track.audio", `{"trackId":"v","lowDb":3,"duckUnder":"voice"}`),
+		op("marker.add", `{"id":"b","timeUs":2000000}`), op("marker.add", `{"id":"a","timeUs":1000000,"label":"Start"}`))
+	p, _ := Load(path)
+	if got := p.Timeline.Tracks[0].Audio; got == nil || *got != (project.AudioSettings{LowDB: 3, DuckUnder: "voice", DuckDB: 12}) {
+		t.Errorf("got %+v", got)
+	}
+	if m := p.Timeline.Markers; len(m) != 2 || m[0].ID != "a" {
+		t.Errorf("got %+v", m)
+	}
+	for _, bad := range []edit.Operation{op("track.audio", `{"trackId":"v","duckUnder":"v"}`), op("track.audio", `{"trackId":"v","midDb":40}`), op("marker.delete", `{"markerIds":["x"]}`)} {
+		if _, err := Edit(context.Background(), path, env, Request{Operations: []edit.Operation{bad}}); err == nil {
+			t.Errorf("%s %s was accepted", bad.Op, bad.Params)
+		}
+	}
+	commit(t, path, op("track.delete", `{"trackId":"voice"}`), op("track.audio", `{"trackId":"v","lowDb":0,"duckDb":0}`), op("marker.delete", `{}`))
+	if p, _ = Load(path); p.Timeline.Tracks[0].Audio != nil || len(p.Timeline.Markers) != 0 {
+		t.Errorf("got %+v", p.Timeline)
+	}
+}
