@@ -191,18 +191,22 @@ private:
   void shadow(Image &layer, Rect r, double size) {
     soft_.resize(r.w(), r.h());
     const int dy = int(std::lround(size * 0.04));
-    for (int y = 0; y < r.h(); y++)
-      for (int x = 0; x < r.w(); x++) {
-        uint8_t *d = soft_.row(y) + x * 4;
-        d[0] = d[1] = d[2] = 0;
-        d[3] = y >= dy ? uint8_t(layer.row(r.y0 + y - dy)[(r.x0 + x) * 4 + 3] / 2) : 0;
-      }
+    parallel(0, r.h(), [&](int a, int b) {
+      for (int y = a; y < b; y++)
+        for (int x = 0; x < r.w(); x++) {
+          uint8_t *d = soft_.row(y) + x * 4;
+          d[0] = d[1] = d[2] = 0;
+          d[3] = y >= dy ? uint8_t(layer.row(r.y0 + y - dy)[(r.x0 + x) * 4 + 3] / 2) : 0;
+        }
+    });
     blur(soft_, {0, 0, r.w(), r.h()}, size * 0.08);
-    for (int y = 0; y < r.h(); y++)
-      for (int x = 0; x < r.w(); x++) {
-        uint8_t *d = layer.row(r.y0 + y) + (r.x0 + x) * 4;
-        d[3] = uint8_t(d[3] + div255(soft_.row(y)[x * 4 + 3] * (255 - d[3])));
-      }
+    parallel(0, r.h(), [&](int a, int b) {
+      for (int y = a; y < b; y++)
+        for (int x = 0; x < r.w(); x++) {
+          uint8_t *d = layer.row(r.y0 + y) + (r.x0 + x) * 4;
+          d[3] = uint8_t(d[3] + div255(soft_.row(y)[x * 4 + 3] * (255 - d[3])));
+        }
+    });
   }
 
   int w_, h_;

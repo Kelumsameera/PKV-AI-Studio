@@ -62,21 +62,6 @@ private:
   uint64_t generation_ = 0;
 };
 
-// One box pass of radius r along a line of n pixels, stride bytes apart.
-void box(const uint8_t *src, uint8_t *dst, int n, ptrdiff_t stride, int r) {
-  const uint32_t scale = (1u << 24) / uint32_t(2 * r + 1);
-  uint32_t sum[4] = {};
-  for (int i = 0; i < std::min(r, n); i++)
-    for (int c = 0; c < 4; c++) sum[c] += src[i * stride + c];
-  for (int i = 0; i < n; i++) {
-    if (i + r < n)
-      for (int c = 0; c < 4; c++) sum[c] += src[(i + r) * stride + c];
-    for (int c = 0; c < 4; c++) dst[i * stride + c] = uint8_t((sum[c] * scale + (1u << 23)) >> 24);
-    if (i - r >= 0)
-      for (int c = 0; c < 4; c++) sum[c] -= src[(i - r) * stride + c];
-  }
-}
-
 void blur_full(Image &img, double sigma) {
   // Three box passes whose combined variance matches the Gaussian.
   int radius[3];
@@ -93,7 +78,7 @@ void blur_full(Image &img, double sigma) {
       for (int r : radius)
         if (r) {
           std::memcpy(tmp.data(), img.row(y), size_t(stride));
-          box(tmp.data(), img.row(y), img.w, 4, r);
+          box_row(tmp.data(), img.row(y), img.w, r);
         }
   });
   // Columns are copied out in groups to stay in the CPU cache.
@@ -104,7 +89,7 @@ void blur_full(Image &img, double sigma) {
       for (int y = 0; y < img.h; y++) std::memcpy(&one[size_t(y) * 64], img.row(y) + x * 4, size_t(n) * 4);
       for (int r : radius)
         if (r) {
-          for (int i = 0; i < n; i++) box(&one[size_t(i) * 4], &two[size_t(i) * 4], img.h, 64, r);
+          box_block(one.data(), two.data(), img.h, r);
           one.swap(two);
         }
       for (int y = 0; y < img.h; y++) std::memcpy(img.row(y) + x * 4, &one[size_t(y) * 64], size_t(n) * 4);
@@ -133,40 +118,62 @@ void blur(Image &img, Rect r, double sigma) {
   if (r.empty() || sigma < 0.3) return;
   // A wide blur has no fine detail, so it is computed at reduced size.
   int f = 1;
-  while (sigma / (f * 2) >= 3) f *= 2;
+  while (f < 64 && sigma / (f * 2) >= 3) f *= 2;
   Image small;
   small.resize((r.w() + f - 1) / f, (r.h() + f - 1) / f);
   parallel(0, small.h, [&](int a, int b) {
-    for (int y = a; y < b; y++)
-      for (int x = 0; x < small.w; x++) {
-        int sum[4] = {};
-        for (int j = y * f; j < std::min(r.h(), y * f + f); j++) {
-          const uint8_t *s = img.row(r.y0 + j) + (r.x0 + x * f) * 4;
-          for (int i = 0, n = std::min(f, r.w() - x * f); i < n * 4; i++) sum[i & 3] += s[i];
-        }
-        for (int c = 0; c < 4; c++) small.row(y)[x * 4 + c] = uint8_t((sum[c] + f * f / 2) / (f * f));
-      }
-  });
-  blur_full(small, sigma / f);
-  parallel(0, r.h(), [&](int a, int b) {
+    std::vector<uint16_t> sums(f == 1 ? 0 : size_t(small.w) * size_t(f) * 4);
     for (int y = a; y < b; y++) {
-      uint8_t *d = img.row(r.y0 + y) + r.x0 * 4;
       if (f == 1) {
-        std::memcpy(d, small.row(y), size_t(r.w()) * 4);
+        std::memcpy(small.row(y), img.row(r.y0 + y) + r.x0 * 4, size_t(r.w()) * 4);
         continue;
       }
-      // Positions in 1/(2f) of a small pixel keep the upscale exact and centred.
-      int sy = 2 * y + 1 - f, ya = sy < 0 ? 0 : sy / (2 * f), fy = sy < 0 ? 0 : sy % (2 * f);
-      const uint8_t *p = small.row(ya), *q = small.row(std::min(ya + 1, small.h - 1));
-      for (int x = 0; x < r.w(); x++) {
-        int sx = 2 * x + 1 - f, xa = sx < 0 ? 0 : sx / (2 * f), fx = sx < 0 ? 0 : sx % (2 * f);
-        int xb = std::min(xa + 1, small.w - 1);
-        for (int c = 0; c < 4; c++) {
-          int top = p[xa * 4 + c] * (2 * f - fx) + p[xb * 4 + c] * fx;
-          int bottom = q[xa * 4 + c] * (2 * f - fx) + q[xb * 4 + c] * fx;
-          d[x * 4 + c] = uint8_t((top * (2 * f - fy) + bottom * fy + 2 * f * f) / (4 * f * f));
-        }
+      std::fill(sums.begin(), sums.end(), uint16_t(0));
+      for (int j = y * f; j < std::min(r.h(), y * f + f); j++) {
+        const uint8_t *s = img.row(r.y0 + j) + r.x0 * 4;
+        uint16_t *to = sums.data();
+        for (int i = 0, n = r.w() * 4; i < n; i++) to[i] = uint16_t(to[i] + s[i]);
       }
+      const uint16_t *s = sums.data();
+      for (int x = 0; x < small.w; x++) {
+        uint32_t sum[4] = {};
+        for (int i = 0; i < f; i++, s += 4)
+          for (int c = 0; c < 4; c++) sum[c] += s[c];
+        for (int c = 0; c < 4; c++) small.row(y)[x * 4 + c] = uint8_t((sum[c] + uint32_t(f * f / 2)) / uint32_t(f * f));
+      }
+    }
+  });
+  blur_full(small, sigma / f);
+  if (f == 1) {
+    parallel(0, r.h(), [&](int a, int b) {
+      for (int y = a; y < b; y++) std::memcpy(img.row(r.y0 + y) + r.x0 * 4, small.row(y), size_t(r.w()) * 4);
+    });
+    return;
+  }
+  // Positions in 1/(2f) of a small pixel keep the upscale exact and centred.
+  const int unit = 128 / f;
+  std::vector<int32_t> at(size_t(r.w()));
+  std::vector<uint32_t> weight(at.size());
+  for (int x = 0; x < r.w(); x++) {
+    const int sx = std::max(0, 2 * x + 1 - f), xa = std::min(sx / (2 * f), std::max(0, small.w - 2));
+    const uint32_t w = sx / (2 * f) > xa ? 256 : uint32_t(sx % (2 * f) * unit);
+    at[size_t(x)] = xa, weight[size_t(x)] = (256 - w) | w << 16;
+  }
+  parallel(0, r.h(), [&](int a, int b) {
+    std::vector<uint16_t> top(at.size() * 4), bottom(top.size());
+    int top_y = -1, bottom_y = -1;
+    auto stretch = [&](std::vector<uint16_t> &to, int y) {
+      uint8_t pair[8]; // a single column is its own neighbour
+      const uint8_t *s = small.row(y);
+      if (small.w == 1) std::memcpy(pair, s, 4), std::memcpy(pair + 4, s, 4), s = pair;
+      row_stretch(to.data(), s, at.data(), weight.data(), r.w());
+    };
+    for (int y = a; y < b; y++) {
+      const int sy = std::max(0, 2 * y + 1 - f), ya = sy / (2 * f), yb = std::min(ya + 1, small.h - 1);
+      if (bottom_y == ya) top.swap(bottom), std::swap(top_y, bottom_y);
+      if (top_y != ya) stretch(top, ya), top_y = ya;
+      if (bottom_y != yb) stretch(bottom, yb), bottom_y = yb;
+      row_mix(img.row(r.y0 + y) + r.x0 * 4, top.data(), bottom.data(), sy % (2 * f) * unit, r.w());
     }
   });
 }
@@ -175,14 +182,7 @@ void over(Image &dst, const Image &src, Rect r, double opacity) {
   const int o = int(std::lround(std::clamp(opacity, 0.0, 1.0) * 255));
   if (r.empty() || !o) return;
   parallel(r.y0, r.y1, [&](int a, int b) {
-    for (int y = a; y < b; y++) {
-      const uint8_t *s = src.row(y) + r.x0 * 4;
-      uint8_t *d = dst.row(y) + r.x0 * 4;
-      for (int x = 0; x < r.w(); x++, s += 4, d += 4) {
-        const int keep = 255 - div255(s[3] * o);
-        for (int c = 0; c < 4; c++) d[c] = uint8_t(std::min(255, div255(s[c] * o) + div255(d[c] * keep)));
-      }
-    }
+    for (int y = a; y < b; y++) row_over(dst.row(y) + r.x0 * 4, src.row(y) + r.x0 * 4, r.w(), o);
   });
 }
 
@@ -190,11 +190,7 @@ void screen(Image &dst, const Image &src, Rect r, double opacity) {
   const int o = int(std::lround(std::clamp(opacity, 0.0, 1.0) * 255));
   if (r.empty() || !o) return;
   parallel(r.y0, r.y1, [&](int a, int b) {
-    for (int y = a; y < b; y++) {
-      const uint8_t *s = src.row(y) + r.x0 * 4;
-      uint8_t *d = dst.row(y) + r.x0 * 4;
-      for (int x = 0; x < r.w() * 4; x++) d[x] = uint8_t(d[x] + div255(div255(s[x] * o) * (255 - d[x])));
-    }
+    for (int y = a; y < b; y++) row_screen(dst.row(y) + r.x0 * 4, src.row(y) + r.x0 * 4, r.w(), o);
   });
 }
 

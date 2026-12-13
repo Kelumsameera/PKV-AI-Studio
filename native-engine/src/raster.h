@@ -1,15 +1,29 @@
 // CPU pixel operations on premultiplied BGRA images.
 #pragma once
+#include "kernels.h"
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <new>
 #include <vector>
 
 namespace pkv {
 
+/// Aligned for vector code, and not cleared: every user writes pixels before reading them.
+template <class T> struct PixelAllocator {
+  using value_type = T;
+  PixelAllocator() = default;
+  template <class U> PixelAllocator(const PixelAllocator<U> &) {}
+  T *allocate(size_t n) { return static_cast<T *>(::operator new(n * sizeof(T), std::align_val_t(64))); }
+  void deallocate(T *p, size_t) { ::operator delete(p, std::align_val_t(64)); }
+  template <class U> void construct(U *p) { ::new (static_cast<void *>(p)) U; }
+  template <class U, class... A> void construct(U *p, A &&...a) { ::new (static_cast<void *>(p)) U(std::forward<A>(a)...); }
+  bool operator==(const PixelAllocator &) const { return true; }
+};
+
 struct Image {
   int w = 0, h = 0;
-  std::vector<uint8_t> px;
+  std::vector<uint8_t, PixelAllocator<uint8_t>> px;
   void resize(int width, int height) {
     w = width;
     h = height;
@@ -28,8 +42,6 @@ struct Rect {
     return {std::max(0, x0 - by), std::max(0, y0 - by), std::min(w, x1 + by), std::min(h, y1 + by)};
   }
 };
-
-inline int div255(int v) { return (v + 128 + ((v + 128) >> 8)) >> 8; }
 
 /// Runs f(begin, end) over [from, to) on a fixed pool of threads.
 void parallel(int from, int to, const std::function<void(int, int)> &f);

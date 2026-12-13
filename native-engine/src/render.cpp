@@ -11,28 +11,23 @@
 namespace pkv {
 namespace {
 
-struct Item {
-  Image picture;
-  std::vector<float> sound;
-};
-
 /// A short queue between drawing and encoding. Pictures are recycled, so memory
 /// stays bounded and drawing waits when encoding is slower.
 class Exchange {
 public:
-  std::unique_ptr<Item> free_item() {
+  std::unique_ptr<Image> free_item() {
     std::unique_lock lock(m_);
     changed_.wait(lock, [&] { return closed_ || !free_.empty() || made_ < 4; });
     if (closed_) return nullptr;
-    if (free_.empty()) return made_++, std::make_unique<Item>();
+    if (free_.empty()) return made_++, std::make_unique<Image>();
     auto item = std::move(free_.back());
     free_.pop_back();
     return item;
   }
-  void push(std::unique_ptr<Item> item) { put(ready_, std::move(item)); }
-  void recycle(std::unique_ptr<Item> item) { put(free_, std::move(item)); }
+  void push(std::unique_ptr<Image> item) { put(ready_, std::move(item)); }
+  void recycle(std::unique_ptr<Image> item) { put(free_, std::move(item)); }
   /// Null once closed, after the remaining items unless the close was abrupt.
-  std::unique_ptr<Item> pop() {
+  std::unique_ptr<Image> pop() {
     std::unique_lock lock(m_);
     changed_.wait(lock, [&] { return closed_ || !ready_.empty(); });
     if (ready_.empty() || abort_) return nullptr;
@@ -48,14 +43,14 @@ public:
   }
 
 private:
-  void put(std::deque<std::unique_ptr<Item>> &to, std::unique_ptr<Item> item) {
+  void put(std::deque<std::unique_ptr<Image>> &to, std::unique_ptr<Image> item) {
     std::lock_guard lock(m_);
     to.push_back(std::move(item));
     changed_.notify_all();
   }
   std::mutex m_;
   std::condition_variable changed_;
-  std::deque<std::unique_ptr<Item>> ready_, free_;
+  std::deque<std::unique_ptr<Image>> ready_, free_;
   int made_ = 0;
   bool closed_ = false, abort_ = false;
 };
@@ -77,10 +72,13 @@ bool run_job(const Job &job, const std::atomic<bool> &cancelled, const Progress 
     try {
       Encoder encoder(job);
       progress.encoder(encoder.name());
+      // Sound is mixed here: this thread mostly waits for pictures.
+      Mixer mixer(job);
+      auto sample = [&](int64_t frame) { return mul_div(frame, job.fps.den * sample_rate, job.fps.num, true); };
       int64_t n = 0;
       while (auto item = exchange.pop()) {
-        encoder.video(item->picture, n);
-        encoder.audio(item->sound);
+        encoder.video(*item, n);
+        encoder.audio(mixer.read(int(sample(n + 1) - sample(n))));
         exchange.recycle(std::move(item));
         progress.frames(++n);
       }
@@ -96,13 +94,10 @@ bool run_job(const Job &job, const std::atomic<bool> &cancelled, const Progress 
   std::exception_ptr drawing;
   try {
     Compositor compositor(job);
-    Mixer mixer(job);
-    auto sample = [&](int64_t frame) { return mul_div(frame, job.fps.den * sample_rate, job.fps.num, true); };
     for (int64_t n = 0; n < job.frames && !cancelled; n++) {
       auto item = exchange.free_item();
       if (!item) break;
-      item->picture = compositor.render(job.frame_time(n));
-      item->sound = mixer.read(int(sample(n + 1) - sample(n)));
+      compositor.render(job.frame_time(n), *item);
       exchange.push(std::move(item));
     }
   } catch (...) {

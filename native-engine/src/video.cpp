@@ -158,11 +158,13 @@ void VideoSource::convert(int canvas_w, int canvas_h, double scale) {
   bool wide = f->color_trc == AVCOL_TRC_SMPTE2084 || f->color_trc == AVCOL_TRC_ARIB_STD_B67 || f->color_primaries == AVCOL_PRI_BT2020;
   out->color_primaries = wide ? AVCOL_PRI_BT709 : f->color_primaries;
   out->color_trc = wide ? AVCOL_TRC_BT709 : f->color_trc;
-  // sws may write past short rows, so it gets its own padded buffer.
-  check(av_frame_get_buffer(out.get(), 0), "cannot scale a frame");
+  // sws may write past short rows; only whole vectors go straight into the image.
+  const bool direct = w % 16 == 0;
+  if (direct) out->data[0] = image_.row(0), out->linesize[0] = w * 4;
+  else check(av_frame_get_buffer(out.get(), 0), "cannot scale a frame");
   check(sws_scale_frame(sws_.get(), out.get(), f), "cannot scale a frame");
   has_alpha_ = av_pix_fmt_desc_get(AVPixelFormat(f->format))->flags & (AV_PIX_FMT_FLAG_ALPHA | AV_PIX_FMT_FLAG_PAL);
-  parallel(0, h, [&](int a, int b) {
+  if (!direct || has_alpha_) parallel(0, h, [&](int a, int b) {
     for (int y = a; y < b; y++) {
       const uint8_t *s = out->data[0] + ptrdiff_t(y) * out->linesize[0];
       uint8_t *d = image_.row(y);

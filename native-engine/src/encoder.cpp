@@ -122,8 +122,15 @@ void Encoder::video(const Image &img, int64_t frame) {
   picture_->color_range = AVCOL_RANGE_MPEG;
   picture_->color_primaries = AVCOL_PRI_BT709;
   picture_->color_trc = AVCOL_TRC_BT709;
-  FramePtr in = wrap(img);
-  check(sws_scale_frame(sws_.get(), picture_.get(), in.get()), "cannot convert a frame");
+  if (picture_->format == AV_PIX_FMT_NV12 && img.w % 2 == 0 && img.h % 2 == 0) {
+    auto row = [&](int plane, int y) { return picture_->data[plane] + ptrdiff_t(y) * picture_->linesize[plane]; };
+    parallel(0, img.h / 2, [&](int a, int b) {
+      for (int y = a; y < b; y++) rows_nv12(img.row(y * 2), img.row(y * 2 + 1), row(0, y * 2), row(0, y * 2 + 1), row(1, y), img.w);
+    });
+  } else {
+    FramePtr in = wrap(img);
+    check(sws_scale_frame(sws_.get(), picture_.get(), in.get()), "cannot convert a frame");
+  }
   picture_->pts = frame;
   picture_->duration = 1;
   send(video_.get(), video_stream_, picture_.get());
