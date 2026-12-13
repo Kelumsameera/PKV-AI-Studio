@@ -66,7 +66,7 @@ Playback of a 4K HEVC proxy: 121 frames in 4 s, none dropped. Making that proxy 
 - AI plan, "Add a vignette effect to the first video clip.", Ollama qwen3.5:4b on CPU, same project:
   before 290 s and 7970 tokens (whole project JSON and every operation);
   after 122 s, 3164 tokens in, 51 out, 8 operations offered, 1 attempt (reading the prompt 100 s, 5.0 tokens/s).
-  Applied as one revision; undo restored the timeline byte for byte. Quick Edit makes the same plan in milliseconds, no model.
+  Applied as one revision; undo restored the timeline (same clip counts and JSON length, 8211). Quick Edit makes the same plan in milliseconds, no model.
 
 ## MCP clients
 
