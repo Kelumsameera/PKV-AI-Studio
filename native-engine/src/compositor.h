@@ -17,9 +17,12 @@ private:
   void picture(const Layer &l) override;
   void text(const Clip &c, const Affine &m, int64_t local, double sigma, double opacity) override;
   void grade(const Tone *tone, double sigma, double opacity) override;
-  void vignette() override;
+  void vignette(double strength) override;
   void letterbox(int bar) override;
-  void grain(unsigned x, unsigned y) override;
+  void grain(unsigned x, unsigned y, int weight) override;
+  void split(int shift) override;
+  void sharpen(double amount, int distance) override;
+  void lights(const std::vector<Light> &lights) override;
   void leak(double strength, double x) override;
   void cover(int value, double alpha) override;
   void remember() override;
@@ -31,7 +34,7 @@ private:
   void soften(Image &img, Rect &r, double sigma);
 
   Image canvas_, layer_, wide_, scratch_, pixels_, before_;
-  std::vector<uint8_t> vignette_;
+  std::vector<float> falloff_; // of the vignette
 };
 
 } // namespace pkv

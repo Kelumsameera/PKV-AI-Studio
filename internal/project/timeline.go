@@ -49,6 +49,11 @@ type Clip struct {
 	DurationUS    int64  `json:"durationUs"`
 	// Speed is source time per timeline time; absent means 1/1.
 	Speed *Rational `json:"speed,omitempty"`
+	// Ramp varies the speed around that average.
+	Ramp    []RampPoint `json:"ramp,omitempty"`
+	Reverse bool        `json:"reverse,omitempty"`
+	// Freeze holds the frame at SourceStartUS for the whole clip.
+	Freeze bool `json:"freeze,omitempty"`
 	// Props holds only values that differ from Properties defaults. A property
 	// with keyframes ignores its Props value.
 	Props map[string]float64    `json:"props,omitempty"`
@@ -75,6 +80,9 @@ func (c Clip) SpeedRatio() Rational {
 
 // SourceOffsetUS converts an offset from the clip start into source time.
 func (c Clip) SourceOffsetUS(us int64) int64 {
+	if c.Freeze {
+		return 0
+	}
 	s := c.SpeedRatio()
 	return mulDiv(us, s.Num, s.Den, 0)
 }
@@ -121,11 +129,17 @@ func (t Timeline) validate(p Project) error {
 			if !clip.SpeedRatio().ValidSpeed() {
 				return fmt.Errorf("clip %q speed must be between 1/100 and 100", clip.ID)
 			}
+			if err := validateRamp(clip.Ramp); err != nil {
+				return fmt.Errorf("clip %q: %w", clip.ID, err)
+			}
+			if clip.Freeze && (track.Kind != TrackVideo || clip.Speed != nil || clip.Reverse || len(clip.Ramp) > 0) {
+				return fmt.Errorf("clip %q holds a frame, so it needs a video track and has no speed", clip.ID)
+			}
 			if clip.DurationUS <= 0 || !validInterval(clip.StartUS, clip.DurationUS) ||
 				!validInterval(clip.SourceStartUS, clip.SourceOffsetUS(clip.DurationUS)) {
 				return fmt.Errorf("clip %q has an invalid time interval", clip.ID)
 			}
-			if asset.TimeBounded() && clip.SourceEndUS() > asset.DurationUS {
+			if asset.TimeBounded() && (clip.SourceEndUS() > asset.DurationUS || clip.Freeze && clip.SourceStartUS >= asset.DurationUS) {
 				return fmt.Errorf("clip %q reads past the end of asset %q", clip.ID, asset.ID)
 			}
 			if ok && asset.Kind != KindOffline && !track.Accepts(asset) {

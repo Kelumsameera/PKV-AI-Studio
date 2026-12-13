@@ -15,17 +15,20 @@ uint8_t byte(double v) { return uint8_t(std::lround(std::clamp(v, 0.0, 255.0)));
 bool make_tone(const Clip &c, int64_t local, Tone &out) {
   const double ex = c.at(Exposure, local) / 100, br = c.at(Brightness, local) / 100, co = c.at(Contrast, local) / 100;
   const double te = c.at(Temperature, local) / 100, hi = c.at(Highlights, local) / 100, sh = c.at(Shadows, local) / 100;
-  const double sat = c.at(Saturation, local) / 100;
-  const bool tone = ex || br || co || te || hi || sh, mono = c.has("mono"), sepia = c.has("sepia");
-  if (!tone && !sat && !mono && !sepia) return false;
+  const double ti = c.at(Tint, local) / 100, wh = c.at(Whites, local) / 100, bl = c.at(Blacks, local) / 100;
+  const double sat = c.at(Saturation, local) / 100, hue = c.at(Hue, local) * pi / 180;
+  const double mono = unit(c.fx("mono", FxMono, local)), sepia = unit(c.fx("sepia", FxSepia, local) * 0.85);
+  const bool tone = ex || br || co || te || hi || sh || ti || wh || bl;
+  if (!tone && !sat && !hue && !mono && !sepia) return false;
 
-  const double gains[3] = {1 - te * 0.28, 1 + te * 0.03, 1 + te * 0.22};
+  const double gains[3] = {1 - te * 0.28 + ti * 0.08, 1 + te * 0.03 - ti * 0.16, 1 + te * 0.22 + ti * 0.08};
   for (int k = 0; k < 3; k++)
     for (int i = 0; i < 256; i++) {
       double v = i / 255.0 * std::exp2(ex * 2) * gains[k] + br * 0.4;
       v = (v - 0.5) * (co < 0 ? 1 + co * 0.8 : 1 + co * 1.5) + 0.5;
       double p = unit(v);
       v += sh * 0.35 * p * (1 - p) * (1 - p) * 4 + hi * 0.35 * p * p * (1 - p) * 4;
+      v += wh * 0.3 * p * p * p + bl * 0.3 * (1 - p) * (1 - p) * (1 - p);
       out.lut[k][i] = byte(v * 255);
     }
 
@@ -45,13 +48,19 @@ bool make_tone(const Clip &c, int64_t local, Tone &out) {
     m = times(n, m);
   };
   if (sat) saturate(1 + sat);
-  if (mono) saturate(0);
+  if (hue) { // the matrix of the SVG hueRotate filter
+    const double s = std::sin(hue), k = std::cos(hue);
+    m = times({0.213 + k * 0.787 - s * 0.213, 0.715 - k * 0.715 - s * 0.715, 0.072 - k * 0.072 + s * 0.928,
+               0.213 - k * 0.213 + s * 0.143, 0.715 + k * 0.285 + s * 0.140, 0.072 - k * 0.072 - s * 0.283,
+               0.213 - k * 0.213 - s * 0.787, 0.715 - k * 0.715 + s * 0.715, 0.072 + k * 0.928 + s * 0.072}, m);
+  }
+  if (mono) saturate(1 - mono);
   if (sepia) {
     Matrix n{0.393, 0.769, 0.189, 0.349, 0.686, 0.168, 0.272, 0.534, 0.131};
-    for (size_t i = 0; i < 9; i++) n[i] = n[i] * 0.85 + (i % 4 == 0 ? 0.15 : 0);
+    for (size_t i = 0; i < 9; i++) n[i] = n[i] * sepia + (i % 4 == 0 ? 1 - sepia : 0);
     m = times(n, m);
   }
-  out.mix = sat || mono || sepia;
+  out.mix = sat || hue || mono || sepia;
   for (size_t i = 0; i < 9; i++) out.matrix[i] = int(std::lround(m[i] * 4096));
   return true;
 }
@@ -70,7 +79,7 @@ const std::vector<uint8_t> &grain_noise() {
 
 VideoSource &Scene::source(const Clip &c) {
   auto &s = sources_[&c];
-  if (!s) s = std::make_unique<VideoSource>(c.asset->path, c.asset->kind == "image", decoding_device());
+  if (!s) s = std::make_unique<VideoSource>(c.asset->path, c.asset->kind == "image", c.reverse ? nullptr : decoding_device(), c.reverse);
   return *s;
 }
 
@@ -109,7 +118,7 @@ void Scene::layer(const Clip &c, int64_t local, Draw d) {
   Tone tone;
   if (!c.asset && !c.text) {
     const bool toned = make_tone(c, local, tone);
-    const double sigma = c.has("blur") ? 0.012 * h_ : 0, opacity = unit(c.at(Opacity, local) / 100);
+    const double sigma = c.fx("blur", FxBlur, local) * 0.012 * h_, opacity = unit(c.at(Opacity, local) / 100);
     if ((toned || sigma > 0) && opacity > 0) grade(toned ? &tone : nullptr, sigma, opacity);
     overlays(c, local);
     return;
@@ -117,13 +126,20 @@ void Scene::layer(const Clip &c, int64_t local, Draw d) {
   double opacity = unit(c.at(Opacity, local) / 100) * d.alpha;
   if (opacity <= 0) return;
   double x = c.at(X, local) / 100 * w_ + d.dx * w_, y = c.at(Y, local) / 100 * h_;
-  if (c.has("shake")) {
-    double t = double(local) / 1e6;
-    x += (std::sin(t * 31) + std::sin(t * 47 + 1)) * w_ * 0.004;
-    y += (std::sin(t * 37 + 2) + std::sin(t * 53)) * h_ * 0.005;
+  const double t = double(local) / 1e6;
+  if (const double k = c.fx("shake", FxShake, local)) {
+    x += (std::sin(t * 31) + std::sin(t * 47 + 1)) * w_ * 0.004 * k;
+    y += (std::sin(t * 37 + 2) + std::sin(t * 53)) * h_ * 0.005 * k;
+  }
+  double grow = d.zoom, turn = d.turn;
+  if (const double k = c.fx("handheld", FxHandheld, local)) {
+    x += (std::sin(t * 1.7) + 0.6 * std::sin(t * 2.9 + 1)) * w_ * 0.006 * k;
+    y += (std::sin(t * 1.3 + 2) + 0.6 * std::sin(t * 2.3)) * h_ * 0.008 * k;
+    turn += std::sin(t * 1.1 + 0.5) * 0.5 * k;
+    grow *= 1 + 0.05 * k; // keeps the edges outside the frame
   }
   const double ax = (c.at(AnchorX, local) / 100 - 0.5) * w_, ay = (c.at(AnchorY, local) / 100 - 0.5) * h_;
-  const double scale = c.at(Scale, local) / 100 * d.zoom, angle = c.at(Rotation, local) * pi / 180;
+  const double scale = c.at(Scale, local) / 100 * grow, angle = (c.at(Rotation, local) + turn) * pi / 180;
   if (scale > 1e-4) {
     const double sx = c.has("mirror") ? -scale : scale;
     Affine m{std::cos(angle) * sx, std::sin(angle) * sx, -std::sin(angle) * scale, std::cos(angle) * scale, 0, 0};
@@ -131,13 +147,14 @@ void Scene::layer(const Clip &c, int64_t local, Draw d) {
     m.f = h_ / 2.0 + y + ay - m.b * ax - m.d * ay;
     if (c.text) text(c, m, local, d.blur * h_, opacity);
     else {
-      const double sigma = (d.blur + (c.has("blur") ? 0.012 : 0)) * h_;
+      const double sigma = (d.blur + c.fx("blur", FxBlur, local) * 0.012) * h_, strength = unit(c.fx("glow", FxGlow, local) * 0.55);
+      const double blocks = c.fx("pixelate", FxPixelate, local);
       double glow = 0;
-      if (c.has("glow")) {
+      if (strength > 0) {
         VideoSource &src = source(c);
         glow = src.height() * std::min(w_ / src.width(), h_ / src.height()) * 0.035;
       }
-      picture({c, local, m, scale, opacity, make_tone(c, local, tone) ? &tone : nullptr, sigma, glow});
+      picture({c, local, m, scale, opacity, make_tone(c, local, tone) ? &tone : nullptr, sigma, glow, strength, blocks > 0.02 ? std::max(2, int(std::lround(36 / blocks))) : 0});
     }
   }
   if (c.asset) overlays(c, local);
@@ -167,13 +184,24 @@ Placement Scene::place(const Layer &l, double src_w, double src_h, int pad) cons
 void Scene::overlays(const Clip &c, int64_t local) {
   const double t = double(local) / 1e6;
   for (auto &e : c.effects) {
-    if (e == "vignette") vignette();
-    else if (e == "letterbox") letterbox(int(std::lround((h_ - w_ / 2.39) / 2)));
+    if (e == "vignette") vignette(unit(c.fx(e, FxVignette, local) * 0.6));
+    else if (e == "letterbox") letterbox(std::min(h_ / 2, int(std::lround((h_ - w_ / 2.39) / 2 * c.fx(e, FxLetterbox, local)))));
     else if (e == "grain") {
       const unsigned frame = unsigned(std::floor(t * 24));
-      grain(frame * 97 % 256, frame * 61 % 256);
-    } else if (e == "leak") leak(0.5 + 0.35 * std::sin(t * 1.3), w_ * (0.5 + 0.5 * std::sin(t * 0.6)));
-    else if (e == "flicker") cover(0, 0.1 + 0.1 * std::sin(t * 43) * std::sin(t * 29));
+      grain(frame * 97 % 256, frame * 61 % 256, std::min(256, int(std::lround(72 * c.fx(e, FxGrain, local)))));
+    } else if (e == "leak") leak((0.5 + 0.35 * std::sin(t * 1.3)) * c.fx(e, FxLeak, local), w_ * (0.5 + 0.5 * std::sin(t * 0.6)));
+    else if (e == "flicker") cover(0, (0.1 + 0.1 * std::sin(t * 43) * std::sin(t * 29)) * c.fx(e, FxFlicker, local));
+    else if (e == "rgb") split(int(std::lround(0.004 * w_ * c.fx(e, FxRgb, local))));
+    else if (e == "sharpen") sharpen(0.6 * c.fx(e, FxSharpen, local), std::max(1, int(std::lround(h_ / 1080.0))));
+    else if (e == "flare") {
+      const double k = unit(c.fx(e, FxFlare, local)), x = w_ * (0.28 + 0.08 * std::sin(t * 0.5)), y = h_ * 0.24;
+      if (k <= 0) continue;
+      const double cx = w_ / 2.0 - x, cy = h_ / 2.0 - y; // reflections lie on the line through the centre
+      lights({{x, y, 0.42 * w_, 0.9 * k, 0.72 * k, 0.45 * k}, {x, y, 0.07 * w_, k, k, 0.95 * k},
+              {x + cx * 0.7, y + cy * 0.7, 0.05 * w_, 0.1 * k, 0.28 * k, 0.4 * k},
+              {x + cx * 1.5, y + cy * 1.5, 0.09 * w_, 0.3 * k, 0.16 * k, 0.36 * k},
+              {x + cx * 1.9, y + cy * 1.9, 0.14 * w_, 0.1 * k, 0.26 * k, 0.2 * k}});
+    }
   }
 }
 
@@ -184,9 +212,9 @@ void Scene::transition(const Clip &next, int64_t now, double t, const Clip *prev
   };
   auto fresh = [&](Draw d = {}) { layer(next, now - next.start, d); };
   const std::string &kind = next.transition;
-  if (kind == "fade-black") {
+  if (kind == "fade-black" || kind == "fade-white") {
     t < 0.5 ? old() : fresh();
-    cover(0, 1 - std::abs(t - 0.5) * 2);
+    cover(kind == "fade-black" ? 0 : 255, 1 - std::abs(t - 0.5) * 2);
   } else if (kind == "flash") {
     t < 0.35 ? old() : fresh();
     cover(255, t < 0.35 ? t / 0.35 : std::pow((1 - t) / 0.65, 1.6));
@@ -210,6 +238,17 @@ void Scene::transition(const Clip &next, int64_t now, double t, const Clip *prev
   } else if (kind == "zoom") {
     old({1, 0, 1 + e * 0.6});
     fresh({e, 0, 0.8 + e * 0.2});
+  } else if (kind == "zoom-out") {
+    old();
+    fresh({e, 0, 1.6 - e * 0.6});
+  } else if (kind == "spin") {
+    // Both clips turn the same way and are cut at the fastest moment.
+    const double blur = std::sin(pi * t) * 0.012;
+    t < 0.5 ? old({1, 0, 1 + e * 1.6, blur, e * 90}) : fresh({1, 0, 1 + (1 - e) * 1.6, blur, (e - 1) * 90});
+  } else if (kind == "blur") {
+    const double blur = std::sin(pi * t) * 0.035;
+    old({1, 0, 1, blur});
+    fresh({e, 0, 1, blur});
   } else if (kind == "dissolve") {
     old();
     fresh({e});

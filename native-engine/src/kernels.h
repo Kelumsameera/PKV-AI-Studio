@@ -26,7 +26,7 @@ void row_multiply(uint8_t *p, const uint8_t *v, int n);
 /// Blends the colour towards value by a/255.
 void row_cover(uint8_t *p, int n, int value, int a);
 /// Soft overlay blend with one grey byte of g per pixel.
-void row_grain(uint8_t *p, const uint8_t *g, int n);
+void row_grain(uint8_t *p, const uint8_t *g, int n, int weight); // weight: 0 to 256
 /// out[i] = s[at[i]] * w0 + s[at[i] + 1] * w1 per channel; weight holds w0 | w1 << 16, sum 256.
 void row_stretch(uint16_t *out, const uint8_t *s, const int32_t *at, const uint32_t *weight, int n);
 /// Mixes two stretched rows, f/256 of the second, down to bytes.

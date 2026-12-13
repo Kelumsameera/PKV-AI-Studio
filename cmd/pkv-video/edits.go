@@ -25,6 +25,9 @@ import (
 func (a *app) addOperations(groups map[string]*cobra.Command) {
 	for _, d := range edit.Definitions() {
 		groupName, verb, _ := strings.Cut(d.Name, ".")
+		if d.Name == "captions.import" {
+			continue // reads a file instead
+		}
 		groups[groupName].AddCommand(a.operation(d, verb))
 	}
 }

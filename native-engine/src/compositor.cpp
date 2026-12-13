@@ -101,7 +101,7 @@ void Compositor::picture(const Layer &l) {
         for (int k = 0; k < 3; k++) p[k] = uint8_t(std::clamp(p[k] * 1.35 - p[3] * 0.25, 0.0, double(p[3])));
     }
   });
-  screen(canvas_, layer_, r, l.opacity * 0.55);
+  screen(canvas_, layer_, r, l.opacity * l.glow_strength);
 }
 
 /// Blurs a drawn area and grows it by what the blur spreads into.
@@ -131,7 +131,7 @@ Rect Compositor::media(Image *target, int pad, const Layer &l, const Sink &sink)
   const Rect r = spot.area;
   if (r.empty()) return r;
 
-  const bool pixelate = c.has("pixelate"), masked = !c.mask.empty();
+  const bool pixelate = l.cells > 0, masked = !c.mask.empty();
   const bool plain = !pixelate && !masked && m.b == 0 && m.c == 0 && m.a > 0;
   // Nearly all footage is unscaled on whole pixels: copy rows directly.
   const double ox = m.e - m.a * w / 2, oy = m.f - m.d * h / 2;
@@ -152,7 +152,7 @@ Rect Compositor::media(Image *target, int pad, const Layer &l, const Sink &sink)
   }
 
   if (pixelate) {
-    const int th = 36, tw = std::max(1, int(std::lround(36.0 * img->w / img->h)));
+    const int th = std::min(l.cells, img->h), tw = std::max(1, int(std::lround(double(th) * img->w / img->h)));
     pixels_.resize(tw, th);
     parallel(0, th, [&](int a, int b) {
       for (int y = a; y < b; y++)
@@ -267,17 +267,79 @@ void Compositor::grade(const Tone *tone, double sigma, double opacity) {
   }
 }
 
-void Compositor::vignette() {
-  if (vignette_.empty()) {
-    vignette_.resize(size_t(w_) * size_t(h_));
+void Compositor::vignette(double strength) {
+  if (falloff_.empty()) {
+    falloff_.resize(size_t(w_) * size_t(h_));
     const double r0 = std::min(w_, h_) * 0.35, r1 = std::hypot(w_, h_) / 2;
     for (int y = 0; y < h_; y++)
       for (int x = 0; x < w_; x++)
-        vignette_[size_t(y) * size_t(w_) + size_t(x)] = byte(255 * (1 - 0.6 * unit((std::hypot(x + 0.5 - w_ / 2.0, y + 0.5 - h_ / 2.0) - r0) / (r1 - r0))));
+        falloff_[size_t(y) * size_t(w_) + size_t(x)] = float(255 * unit((std::hypot(x + 0.5 - w_ / 2.0, y + 0.5 - h_ / 2.0) - r0) / (r1 - r0)));
   }
   parallel(0, h_, [&](int a, int b) {
+    std::vector<uint8_t> line(static_cast<size_t>(w_));
     for (int y = a; y < b; y++) {
-      row_multiply(canvas_.row(y), &vignette_[size_t(y) * size_t(w_)], w_);
+      const float *f = &falloff_[size_t(y) * size_t(w_)], k = float(strength);
+      for (int x = 0; x < w_; x++) line[size_t(x)] = uint8_t(255.5f - f[x] * k);
+      row_multiply(canvas_.row(y), line.data(), w_);
+    }
+  });
+}
+
+void Compositor::split(int shift) {
+  if (shift <= 0) return;
+  parallel(0, h_, [&](int a, int b) {
+    std::vector<uint8_t> line(size_t(w_) * 4);
+    for (int y = a; y < b; y++) {
+      uint8_t *p = canvas_.row(y);
+      std::memcpy(line.data(), p, line.size());
+      for (int x = 0; x < w_; x++) {
+        p[x * 4] = line[size_t(std::max(x - shift, 0)) * 4];
+        p[x * 4 + 2] = line[size_t(std::min(x + shift, w_ - 1)) * 4 + 2];
+      }
+    }
+  });
+}
+
+void Compositor::sharpen(double amount, int distance) {
+  const int k = int(std::lround(amount * 64)); // each neighbour counts a quarter
+  if (k <= 0) return;
+  scratch_.resize(w_, h_);
+  copy_area(scratch_, canvas_, {0, 0, w_, h_});
+  parallel(0, h_, [&](int a, int b) {
+    for (int y = a; y < b; y++) {
+      const uint8_t *s = scratch_.row(y), *up = scratch_.row(std::max(y - distance, 0)), *down = scratch_.row(std::min(y + distance, h_ - 1));
+      uint8_t *d = canvas_.row(y);
+      auto pixel = [&](int x, int left, int right) {
+        for (int c = 0; c < 3; c++) {
+          const int v = s[x * 4 + c], around = s[left * 4 + c] + s[right * 4 + c] + up[x * 4 + c] + down[x * 4 + c];
+          d[x * 4 + c] = uint8_t(std::clamp(v + (((v * 4 - around) * k + 128) >> 8), 0, 255));
+        }
+      };
+      for (int x = 0; x < w_; x++) pixel(x, std::max(x - distance, 0), std::min(x + distance, w_ - 1));
+    }
+  });
+}
+
+void Compositor::lights(const std::vector<Light> &all) {
+  parallel(0, h_, [&](int a, int b) {
+    std::vector<float> sum(size_t(w_) * 3);
+    for (int y = a; y < b; y++) {
+      std::fill(sum.begin(), sum.end(), 0.0f);
+      for (auto &l : all) {
+        const double dy = y + 0.5 - l.y, reach = l.radius * l.radius - dy * dy;
+        if (reach <= 0) continue;
+        const int from = std::clamp(int(l.x - std::sqrt(reach)) - 1, 0, w_), to = std::clamp(int(l.x + std::sqrt(reach)) + 2, 0, w_);
+        const float bgr[3] = {float(l.b), float(l.g), float(l.r)}, scale = float(1 / (l.radius * l.radius));
+        for (int x = from; x < to; x++) {
+          const float dx = float(x + 0.5 - l.x), f = 1 - (dx * dx + float(dy * dy)) * scale;
+          if (f > 0)
+            for (int c = 0; c < 3; c++) sum[size_t(x * 3 + c)] += bgr[c] * f * f * f;
+        }
+      }
+      uint8_t *p = canvas_.row(y);
+      for (int x = 0; x < w_; x++)
+        for (int c = 0; c < 3; c++)
+          if (const float v = std::min(sum[size_t(x * 3 + c)], 1.0f); v > 0) p[x * 4 + c] = uint8_t(p[x * 4 + c] + float(255 - p[x * 4 + c]) * v + 0.5f);
     }
   });
 }
@@ -288,7 +350,7 @@ void Compositor::letterbox(int bar) {
       for (int x = 0; x < w_; x++) std::memset(canvas_.row(y) + x * 4, 0, 3);
 }
 
-void Compositor::grain(unsigned gx, unsigned gy) {
+void Compositor::grain(unsigned gx, unsigned gy, int weight) {
   const auto &noise = grain_noise();
   parallel(0, h_, [&](int a, int b) {
     for (int y = a; y < b; y++) {
@@ -296,7 +358,7 @@ void Compositor::grain(unsigned gx, unsigned gy) {
       for (int x = 0, n; x < w_; x += n) {
         const int from = int((unsigned(x) + gx) & 255);
         n = std::min(256 - from, w_ - x);
-        row_grain(canvas_.row(y) + x * 4, g + from, n);
+        row_grain(canvas_.row(y) + x * 4, g + from, n, weight);
       }
     }
   });

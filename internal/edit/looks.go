@@ -45,6 +45,12 @@ type effectParams struct {
 	Effect string `json:"effect" jsonschema:"effect ID"`
 }
 
+type effectApplyParams struct {
+	ClipID string   `json:"clipId" jsonschema:"clip on a video or adjustment track"`
+	Effect string   `json:"effect" jsonschema:"effect ID"`
+	Amount *float64 `json:"amount,omitempty" jsonschema:"strength from 0 to 300 percent of the normal look; animate it with keyframes on the property fx plus the capitalised effect ID, such as fxBlur"`
+}
+
 type transitionAddParams struct {
 	ClipID     string `json:"clipId" jsonschema:"clip that the transition leads into"`
 	Type       string `json:"type" jsonschema:"transition ID"`
@@ -60,7 +66,7 @@ type keyframeAddParams struct {
 	Property string  `json:"property" jsonschema:"property to animate, such as scale, x, opacity or volume"`
 	AtUS     int64   `json:"atUs" jsonschema:"time from the clip start in microseconds"`
 	Value    float64 `json:"value" jsonschema:"value at that time"`
-	Ease     string  `json:"ease,omitempty" jsonschema:"linear, hold, in or out; ease in and out when omitted"`
+	Ease     string  `json:"ease,omitempty" jsonschema:"linear, hold, in, out or cubic-bezier(x1,y1,x2,y2); ease in and out when omitted"`
 }
 
 type keyframeRemoveParams struct {
@@ -73,13 +79,25 @@ func init() {
 	define("clip.insert", "Place a complete clip, including its look, on a track. Use it for adjustment clips and copies.", clipInsert)
 	define("clip.update", "Change a clip's look, sound, keyframes, effects, transition or text in one step.", clipUpdate)
 	define("text.add", "Add a title to a text track or a caption to a caption track.", textAdd)
-	define("effect.apply", "Add an effect to a clip.", func(s *state, p effectParams) (any, error) {
+	define("effect.apply", "Add an effect to a clip, or change the strength of one it has.", func(s *state, p effectApplyParams) (any, error) {
 		_, c, err := s.editableClip(p.ClipID)
 		if err != nil {
 			return nil, err
 		}
 		if !slices.Contains(c.Effects, p.Effect) {
 			c.Effects = append(c.Effects, p.Effect)
+		}
+		if p.Amount != nil {
+			name := project.EffectAmount(p.Effect)
+			if name == "" {
+				return nil, fail(CodeInvalid, "effect %q has no strength", p.Effect)
+			}
+			props := maps.Clone(c.Props)
+			if props == nil {
+				props = map[string]float64{}
+			}
+			props[name] = *p.Amount
+			c.Props = withoutDefaults(props)
 		}
 		return c, nil
 	})

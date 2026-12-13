@@ -39,7 +39,7 @@ struct Staged {
   Com<ID3D11Texture2D> nv12;
 };
 
-enum class Blend { None, Over, Screen, Multiply, Count };
+enum class Blend { None, Over, Screen, Add, Multiply, Count };
 
 class GpuDrawer final : public Scene, public Drawer {
 public:
@@ -57,6 +57,7 @@ public:
 #define PKV_SHADER(name) must(dev_->CreatePixelShader(ps_##name, sizeof ps_##name, nullptr, name##_.out()), "pixel shader")
     PKV_SHADER(picture), PKV_SHADER(cells), PKV_SHADER(yuv), PKV_SHADER(resize), PKV_SHADER(shrink), PKV_SHADER(gauss), PKV_SHADER(layer), PKV_SHADER(grade);
     PKV_SHADER(colour), PKV_SHADER(vignette), PKV_SHADER(grain), PKV_SHADER(leak), PKV_SHADER(reveal), PKV_SHADER(luma), PKV_SHADER(chroma);
+    PKV_SHADER(split), PKV_SHADER(sharpen), PKV_SHADER(light);
 #undef PKV_SHADER
 
     const D3D11_BUFFER_DESC buffer{sizeof(Constants), D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
@@ -82,6 +83,7 @@ public:
     blend(Blend::None, D3D11_BLEND_ONE, D3D11_BLEND_ZERO);
     blend(Blend::Over, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA);
     blend(Blend::Screen, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_COLOR);
+    blend(Blend::Add, D3D11_BLEND_ONE, D3D11_BLEND_ONE);
     blend(Blend::Multiply, D3D11_BLEND_ZERO, D3D11_BLEND_SRC_COLOR);
     D3D11_RASTERIZER_DESC raster{};
     raster.FillMode = D3D11_FILL_SOLID;
@@ -373,10 +375,11 @@ private:
   void picture(const Layer &l) override {
     VideoSource &src = source(l.clip);
     const Texture *img = &media(l);
-    const bool masked = !l.clip.mask.empty(), pixelate = l.clip.has("pixelate");
+    const bool masked = !l.clip.mask.empty(), pixelate = l.cells > 0;
     Tex cells;
     if (pixelate) {
-      cells = target(std::max(1, int(std::lround(36.0 * img->w / img->h))), 36, bgra);
+      const int rows = std::min(l.cells, img->h);
+      cells = target(std::max(1, int(std::lround(double(rows) * img->w / img->h))), rows, bgra);
       pass(cells_, Blend::None, cells->rtv.get(), fresh(cells->w, cells->h), {img->srv.get()});
       img = cells.get();
     }
@@ -397,7 +400,7 @@ private:
         c.mask[1] = float(unit(l.clip.at(MaskSize, l.local) / 100));
         c.mask[2] = float(l.clip.at(MaskFeather, l.local) / 100 * p.h * 0.25);
       }
-      if (pixelate) c.mask[3] = float(img->w);
+      c.mask[3] = pixelate;
       c.look[0] = float(l.scale), c.look[1] = float(opacity);
       if (tone) set_tone(c, *tone);
       pass(picture_, blend, to.rtv.get(), c, {img->srv.get(), lut_->srv.get()});
@@ -414,7 +417,7 @@ private:
     };
     if (l.sigma >= 0.3) soft(l.sigma, l.tone, l.opacity, Blend::Over, false);
     else show(*canvas_, 0, l.tone, l.opacity, Blend::Over);
-    if (l.glow > 0) soft(l.glow, nullptr, l.opacity * 0.55, Blend::Screen, true);
+    if (l.glow > 0) soft(l.glow, nullptr, l.opacity * l.glow_strength, Blend::Screen, true);
   }
 
   void text(const Clip &c, const Affine &m, int64_t local, double sigma, double opacity) override {
@@ -464,7 +467,43 @@ private:
     put(*b, 0, shrunk, opacity, Blend::Over);
   }
 
-  void vignette() override { pass(vignette_, Blend::Multiply, canvas_->rtv.get(), fresh(w_, h_), {}); }
+  void vignette(double strength) override {
+    Constants c = fresh(w_, h_);
+    c.a[0] = float(strength);
+    pass(vignette_, Blend::Multiply, canvas_->rtv.get(), c, {});
+  }
+  /// Replaces the canvas with a version of itself.
+  void redraw(const Com<ID3D11PixelShader> &shader, const Constants &c) {
+    Tex to = target(w_, h_, bgra);
+    pass(shader, Blend::None, to->rtv.get(), c, {canvas_->srv.get()});
+    canvas_ = to;
+  }
+  void split(int shift) override {
+    if (shift <= 0) return;
+    Constants c = fresh(w_, h_);
+    c.a[0] = float(shift);
+    redraw(split_, c);
+  }
+  void sharpen(double amount, int distance) override {
+    if (amount <= 0) return;
+    Constants c = fresh(w_, h_);
+    c.a[0] = float(amount / 4), c.a[1] = float(distance);
+    redraw(sharpen_, c);
+  }
+  void lights(const std::vector<Light> &all) override {
+    // The lights are added up first, so that overlapping ones match the CPU.
+    Tex sum = target(w_, h_, fine);
+    clear(*sum);
+    for (auto &l : all) {
+      Constants c = fresh(w_, h_);
+      c.a[0] = float(l.x), c.a[1] = float(l.y), c.a[2] = float(l.radius);
+      c.b[0] = float(l.r), c.b[1] = float(l.g), c.b[2] = float(l.b);
+      pass(light_, Blend::Add, sum->rtv.get(), c, {});
+    }
+    Constants c = fresh(w_, h_);
+    c.a[2] = 1;
+    pass(layer_, Blend::Screen, canvas_->rtv.get(), c, {sum->srv.get()});
+  }
   void fill(Rect r, float value, float alpha) {
     Constants c = fresh(w_, h_);
     set_area(c, r);
@@ -477,14 +516,14 @@ private:
     fill({0, h_ - bar, w_, h_}, 0, 1);
   }
   void cover(int value, double alpha) override { fill({0, 0, w_, h_}, float(value) / 255, float(unit(alpha))); }
-  void grain(unsigned x, unsigned y) override {
+  void grain(unsigned x, unsigned y, int weight) override {
     if (!noise_) {
       noise_ = upload_texture(256, 256, DXGI_FORMAT_R8_UNORM);
       upload(*noise_, grain_noise().data(), 256, 256, 256);
     }
     Tex to = target(w_, h_, bgra);
     Constants c = fresh(w_, h_);
-    c.a[0] = float(x), c.a[1] = float(y);
+    c.a[0] = float(x), c.a[1] = float(y), c.a[2] = float(weight);
     pass(grain_, Blend::None, to->rtv.get(), c, {canvas_->srv.get(), noise_->srv.get()});
     canvas_ = to;
   }
@@ -567,7 +606,7 @@ private:
   BufferPtr hw_, pool_;
   bool nv12_ = false;
   Com<ID3D11VertexShader> vs_;
-  Com<ID3D11PixelShader> picture_, cells_, yuv_, resize_, shrink_, gauss_, layer_, grade_, colour_, vignette_, grain_, leak_, reveal_, luma_, chroma_;
+  Com<ID3D11PixelShader> picture_, cells_, yuv_, resize_, shrink_, gauss_, layer_, grade_, colour_, vignette_, grain_, leak_, reveal_, luma_, chroma_, split_, sharpen_, light_;
   Com<ID3D11Buffer> constants_;
   Com<ID3D11SamplerState> edge_, nothing_;
   Com<ID3D11BlendState> blends_[size_t(Blend::Count)];

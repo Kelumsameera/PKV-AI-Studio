@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -17,17 +18,19 @@ type Choice struct {
 // Effects and Transitions are part of the project contract: a renderer must
 // implement every entry, and projects cannot use anything else.
 var Effects = []Choice{
-	{"blur", "Gaussian blur", "Lens"}, {"vignette", "Vignette", "Lens"},
+	{"blur", "Gaussian blur", "Lens"}, {"vignette", "Vignette", "Lens"}, {"sharpen", "Sharpen", "Lens"}, {"flare", "Lens flare", "Lens"},
 	{"glow", "Glow", "Light"}, {"leak", "Light leak", "Light"}, {"flicker", "Flicker", "Light"},
 	{"grain", "Film grain", "Film"}, {"letterbox", "Letterbox 2.39:1", "Film"}, {"mono", "Black and white", "Film"}, {"sepia", "Sepia", "Film"},
-	{"shake", "Camera shake", "Motion"}, {"mirror", "Mirror", "Stylize"}, {"pixelate", "Pixelate", "Stylize"},
+	{"shake", "Camera shake", "Motion"}, {"handheld", "Handheld camera", "Motion"},
+	{"mirror", "Mirror", "Stylize"}, {"pixelate", "Pixelate", "Stylize"}, {"rgb", "RGB split", "Stylize"},
 }
 
 var Transitions = []Choice{
-	{"dissolve", "Cross dissolve", "Basic"}, {"fade-black", "Fade through black", "Basic"},
+	{"dissolve", "Cross dissolve", "Basic"}, {"fade-black", "Fade through black", "Basic"}, {"fade-white", "Fade through white", "Basic"}, {"blur", "Blur", "Basic"},
 	{"flash", "White flash", "Light"}, {"burn", "Film burn", "Light"},
 	{"wipe", "Wipe", "Wipe"}, {"iris", "Iris open", "Wipe"}, {"shutter", "Shutter", "Wipe"},
 	{"slide", "Slide", "Motion"}, {"push", "Push", "Motion"}, {"whip", "Whip pan", "Motion"}, {"zoom", "Zoom in", "Motion"},
+	{"zoom-out", "Zoom out", "Motion"}, {"spin", "Spin", "Motion"},
 }
 
 func known(list []Choice, id string) bool {
@@ -50,9 +53,27 @@ var Properties = map[string]Property{
 	"anchorX": {0, 100, 50, "%"}, "anchorY": {0, 100, 50, "%"},
 	"cropL": {0, 100, 0, "%"}, "cropT": {0, 100, 0, "%"}, "cropR": {0, 100, 0, "%"}, "cropB": {0, 100, 0, "%"},
 	"exposure": {-100, 100, 0, ""}, "brightness": {-100, 100, 0, ""}, "contrast": {-100, 100, 0, ""}, "saturation": {-100, 100, 0, ""},
-	"temperature": {-100, 100, 0, ""}, "highlights": {-100, 100, 0, ""}, "shadows": {-100, 100, 0, ""},
+	"temperature": {-100, 100, 0, ""}, "tint": {-100, 100, 0, ""}, "whites": {-100, 100, 0, ""}, "blacks": {-100, 100, 0, ""}, "hue": {-180, 180, 0, "degrees"},
+	"highlights": {-100, 100, 0, ""}, "shadows": {-100, 100, 0, ""},
 	"volume": {0, 400, 100, "%"}, "fadeInUs": {0, maxTimestampUS, 0, "microseconds"}, "fadeOutUs": {0, maxTimestampUS, 0, "microseconds"},
 	"maskSize": {0, 100, 70, "%"}, "maskFeather": {0, 100, 20, "%"},
+}
+
+// EffectAmount names the property that sets how strong an effect is, such as fxBlur.
+// Mirror has none: it is either on or off.
+func EffectAmount(id string) string {
+	if id == "mirror" {
+		return ""
+	}
+	return "fx" + strings.ToUpper(id[:1]) + id[1:]
+}
+
+func init() {
+	for _, e := range Effects {
+		if name := EffectAmount(e.ID); name != "" {
+			Properties[name] = Property{0, 300, 100, "% of the effect's normal strength"}
+		}
+	}
 }
 
 // Keyframe times are relative to the clip start. They may lie outside the clip
@@ -61,7 +82,7 @@ type Keyframe struct {
 	AtUS  int64   `json:"atUs" jsonschema:"time from the clip start in microseconds"`
 	Value float64 `json:"value"`
 	// Ease shapes the change from this keyframe to the next one.
-	Ease string `json:"ease,omitempty" jsonschema:"linear, hold, in or out; ease in and out when omitted"`
+	Ease string `json:"ease,omitempty" jsonschema:"linear, hold, in, out or cubic-bezier(x1,y1,x2,y2); ease in and out when omitted"`
 }
 
 type Transition struct {
@@ -142,7 +163,7 @@ func (c Clip) validateLook(kind TrackKind) error {
 			if k.AtUS < -maxTimestampUS || k.AtUS > maxTimestampUS || (i > 0 && k.AtUS <= keys[i-1].AtUS) {
 				return fmt.Errorf("%s keyframes must have increasing times", name)
 			}
-			if !slices.Contains([]string{"", "linear", "hold", "in", "out"}, k.Ease) {
+			if !validEase(k.Ease) {
 				return fmt.Errorf("unknown easing %q", k.Ease)
 			}
 		}

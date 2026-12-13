@@ -46,7 +46,7 @@ int main() {
     same("screen", [&](auto &d) { d = pixels(n); auto s = pixels(n); row_screen(d.data(), s.data(), n, o); });
     same("multiply", [&](auto &d) { d = pixels(n); auto v = noise(n); row_multiply(d.data(), v.data(), n); });
     same("cover", [&](auto &d) { d = pixels(n); row_cover(d.data(), n, round % 2 * 255, o); });
-    same("grain", [&](auto &d) { d = pixels(n); auto g = noise(n); row_grain(d.data(), g.data(), n); });
+    same("grain", [&](auto &d) { d = pixels(n); auto g = noise(n); row_grain(d.data(), g.data(), n, n * 37 % 257); });
     same("tone", [&](auto &d) {
       d = pixels(n);
       Tone t;

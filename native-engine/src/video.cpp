@@ -119,8 +119,8 @@ int64_t Decoder::time_of(const AVFrame *f) const {
   return av_rescale_q(pts, stream_->time_base, AV_TIME_BASE_Q) - origin;
 }
 
-VideoSource::VideoSource(const std::string &path, bool still, AVBufferRef *device)
-    : decoder_(std::make_unique<Decoder>(path, AVMEDIA_TYPE_VIDEO, still ? nullptr : device)), still_(still), current_(need(av_frame_alloc())), next_(need(av_frame_alloc())), sws_(need(sws_alloc_context())) {
+VideoSource::VideoSource(const std::string &path, bool still, AVBufferRef *device, bool backwards)
+    : decoder_(std::make_unique<Decoder>(path, AVMEDIA_TYPE_VIDEO, still ? nullptr : device)), still_(still), backwards_(backwards && !still), current_(need(av_frame_alloc())), next_(need(av_frame_alloc())), sws_(need(sws_alloc_context())) {
   if (decoder_->on_device()) {
     // Only the first frame shows whether the GPU supports this profile and size.
     AVFrame *f = nullptr;
@@ -145,7 +145,47 @@ VideoSource::VideoSource(const std::string &path, bool still, AVBufferRef *devic
   sws_->threads = 0;
 }
 
+void VideoSource::recall(int64_t us) {
+  constexpr int64_t budget = 192 << 20; // of decoded pictures
+  auto time = [&](const FramePtr &f) { return decoder_->time_of(f.get()); };
+  if (kept_.empty() || us + tolerance < time(kept_.front()) || us + tolerance >= kept_until_) {
+    if (!kept_.empty() && time(kept_.front()) <= earliest_ && us + tolerance < time(kept_.front())) {
+      us = time(kept_.front()); // before the first picture
+    } else {
+      // Decode from the keyframe before us and keep the pictures closest to it.
+      for (int64_t margin : {int64_t(0), int64_t(1'000'000), int64_t(5'000'000), us}) {
+        const int64_t from = std::max<int64_t>(0, us - margin);
+        decoder_->seek(from);
+        kept_.clear();
+        kept_until_ = INT64_MAX;
+        int64_t bytes = 0;
+        while (AVFrame *f = decoder_->next()) {
+          if (!from && kept_.empty()) earliest_ = decoder_->time_of(f);
+          if (!kept_.empty() && decoder_->time_of(f) > us + tolerance) {
+            kept_until_ = decoder_->time_of(f);
+            break;
+          }
+          FramePtr keep(need(av_frame_alloc()));
+          av_frame_move_ref(keep.get(), f);
+          const int64_t size = std::max(1, av_image_get_buffer_size(AVPixelFormat(keep->format), keep->width, keep->height, 1));
+          kept_.push_back(std::move(keep));
+          for (bytes += size; bytes > budget && kept_.size() > 2; bytes -= size) kept_.pop_front();
+        }
+        if (!from || (!kept_.empty() && time(kept_.front()) <= us + tolerance)) break;
+      }
+      if (kept_.empty()) throw std::runtime_error("the media contains no readable picture");
+    }
+  }
+  auto found = kept_.begin();
+  while (std::next(found) != kept_.end() && time(*std::next(found)) <= us + tolerance) ++found;
+  if (current_->data[0] && current_->data[0] == (*found)->data[0] && decoder_->time_of(current_.get()) == time(*found)) return;
+  av_frame_unref(current_.get());
+  check(av_frame_ref(current_.get(), found->get()), "cannot keep a frame");
+  shown_++;
+}
+
 AVFrame &VideoSource::frame_at(int64_t us) {
+  if (backwards_) return recall(us), *current_;
   auto take = [&] {
     AVFrame *f = first_ ? first_.get() : decoder_->next();
     if (!f) return ended_ = true, false;

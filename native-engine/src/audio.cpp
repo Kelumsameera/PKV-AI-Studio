@@ -189,6 +189,72 @@ private:
   bool ended_ = false;
 };
 
+/// A clip whose speed changes or that plays backwards. Like tape, its pitch follows
+/// the speed.
+class Mixer::Tape {
+public:
+  explicit Tape(const Clip &c) : clip_(c) {}
+
+  template <class Gain> void add(float *out, int n, int64_t first, Gain gain) {
+    for (int done = 0; done < n;) {
+      // Positions are exact at every step and change evenly between steps.
+      const int part = std::min(n - done, 256);
+      const double a = position(first + done), b = position(first + done + part), step = (b - a) / part;
+      const int wide = std::clamp(int(std::lround(std::abs(step))), 1, 64); // averaging softens aliasing
+      for (int i = 0; i < part; i++) {
+        const double at = a + step * i;
+        const int64_t whole = int64_t(std::floor(at));
+        const float f = float(at - double(whole)), g = gain(done + i) / float(wide);
+        for (int k = 0; k < wide; k++) {
+          const float *x = sample(whole + k), l = x[0], r = x[1], *y = sample(whole + k + 1);
+          out[(done + i) * 2] += (l + (y[0] - l) * f) * g;
+          out[(done + i) * 2 + 1] += (r + (y[1] - r) * f) * g;
+        }
+      }
+      done += part;
+    }
+  }
+
+private:
+  static constexpr int64_t block = sample_rate; // one second
+
+  double position(int64_t sample) const {
+    // Finer than microseconds: the position between two whole ones.
+    const int64_t us = mul_div(sample, 1'000'000, sample_rate);
+    const double rest = double(sample) * 1e6 / sample_rate - double(us);
+    const double a = double(clip_.source_time(us)), b = double(clip_.source_time(us + 1000));
+    return (a + (b - a) / 1000 * rest) * sample_rate / 1e6;
+  }
+
+  const float *sample(int64_t at) {
+    static constexpr float silence[2] = {};
+    if (at < 0) return silence;
+    const int64_t index = at / block;
+    for (auto &b : blocks_)
+      if (b.index == index) return &b.data[size_t(at % block) * 2];
+    if (!source_ || next_ != index) {
+      Clip plain = clip_; // the source itself plays at its own speed
+      plain.speed = {1, 1};
+      source_ = std::make_unique<Source>(plain, index * 1'000'000);
+    }
+    next_ = index + 1;
+    Block b{index, std::vector<float>(size_t(block) * 2)};
+    source_->add(b.data.data(), int(block), [](int) { return 1.f; });
+    if (blocks_.size() >= 3) blocks_.erase(blocks_.begin());
+    blocks_.push_back(std::move(b));
+    return &blocks_.back().data[size_t(at % block) * 2];
+  }
+
+  struct Block {
+    int64_t index;
+    std::vector<float> data;
+  };
+  const Clip &clip_;
+  std::unique_ptr<Source> source_;
+  std::vector<Block> blocks_;
+  int64_t next_ = -1;
+};
+
 Mixer::Mixer(const Job &job) : job_(job), at_(to_sample(job.start)), window_(size_t(lookahead) + 1, 1.f), window_sum_(lookahead + 1) {}
 Mixer::~Mixer() = default;
 
@@ -197,22 +263,29 @@ void Mixer::mix(int n) {
   for (auto &track : job_.tracks) {
     if (!track.audible) continue;
     for (auto &c : track.clips) {
-      if (!c.asset || !c.asset->has_audio) continue;
+      if (!c.asset || !c.asset->has_audio || c.freeze) continue;
       const int64_t from = to_sample(c.start), to = to_sample(c.end());
       if (at_ >= to) {
-        sources_.erase(&c);
+        sources_.erase(&c), tapes_.erase(&c);
         continue;
       }
       if (at_ + n <= from) continue;
       const int64_t begin = std::max(at_, from), end = std::min(at_ + n, to);
+      const bool tape = c.reverse || !c.ramp.empty();
       auto &source = sources_[&c];
-      if (!source) source = std::make_unique<Source>(c, c.source_time(to_us(begin - from)));
+      if (!source && !tape) source = std::make_unique<Source>(c, c.source_time(to_us(begin - from)));
       const double in = std::max(c.props[FadeIn], double(declick)), fade_out = std::max(c.props[FadeOut], double(declick));
-      source->add(out.data() + (begin - at_) * 2, int(end - begin), [&](int i) {
+      auto gain = [&](int i) {
         const double us = double(begin - from + i) * 1e6 / sample_rate;
         const double fade = std::min(1.0, us / in) * std::clamp((double(c.duration) - us) / fade_out, 0.0, 1.0);
         return float(c.at(Volume, int64_t(us)) / 100 * fade);
-      });
+      };
+      float *const to_here = out.data() + (begin - at_) * 2;
+      if (tape) {
+        auto &player = tapes_[&c];
+        if (!player) player = std::make_unique<Tape>(c);
+        player->add(to_here, int(end - begin), begin - from, gain);
+      } else source->add(to_here, int(end - begin), gain);
     }
   }
   at_ += n;

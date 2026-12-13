@@ -8,7 +8,7 @@ cbuffer Constants : register(b0) {
   float4 place;  // clip origin on the target, fitted width and height
   float4 crop;   // x0, x1, y0, y1 from the clip centre
   float4 look;   // scale, opacity, toned, mixed
-  float4 mask;   // kind, size, feather, pixelated columns (0: off)
+  float4 mask;   // kind, size, feather, pixelated
   float4 m[3];   // a colour matrix, offset in w
   float4 a, b;   // meaning depends on the pass
 };
@@ -60,7 +60,11 @@ float4 ps_picture(float4 at : SV_Position) : SV_Target {
     cover *= mask.z > 0.5 ? below(s / mask.z) : saturate(s * look.x + 0.5);
   }
   float2 uv = l / size + 0.5;
-  if (mask.w != 0) uv = (clamp(floor(uv * float2(mask.w, 36)), 0, float2(mask.w, 36) - 1) + 0.5) / float2(mask.w, 36);
+  if (mask.w != 0) {
+    float2 cells;
+    tex0.GetDimensions(cells.x, cells.y);
+    uv = (clamp(floor(uv * cells), 0, cells - 1) + 0.5) / cells;
+  }
   return tone(tex0.SampleLevel(edge, uv, 0) * cover) * look.y;
 }
 
@@ -158,17 +162,41 @@ float4 ps_grade(float4 at : SV_Position) : SV_Target {
 
 float4 ps_colour(float4 at : SV_Position) : SV_Target { return a; }
 
+// a: strength
 float4 ps_vignette(float4 at : SV_Position) : SV_Target {
   float r0 = min(target.x, target.y) * 0.35, r1 = length(target.xy) / 2;
-  return float4((1 - 0.6 * saturate((length(at.xy - target.xy / 2) - r0) / (r1 - r0))).xxx, 1);
+  return float4((1 - a.x * saturate((length(at.xy - target.xy / 2) - r0) / (r1 - r0))).xxx, 1);
 }
 
-// a: offset into the noise
+// a: offset into the noise, share of 256
 float4 ps_grain(float4 at : SV_Position) : SV_Target {
   float4 c = tex0.Load(int3(at.xy, 0));
   float s = lut.Load(int3((uint2(at.xy) + uint2(a.xy)) & 255, 0)).r;
   float3 o = c.rgb < 0.5 ? 2 * c.rgb * s : 1 - 2 * (1 - c.rgb) * (1 - s);
-  return float4((c.rgb * 184 + o * 72) / 256, 1);
+  return float4(lerp(c.rgb, o, a.z / 256), 1);
+}
+
+// Red from the right, blue from the left. a: shift
+float4 ps_split(float4 at : SV_Position) : SV_Target {
+  int2 p = int2(at.xy);
+  return float4(tex0.Load(int3(min(p.x + int(a.x), int(target.x) - 1), p.y, 0)).r, tex0.Load(int3(p, 0)).g, tex0.Load(int3(max(p.x - int(a.x), 0), p.y, 0)).b, 1);
+}
+
+// a: weight of one neighbour, distance
+float4 ps_sharpen(float4 at : SV_Position) : SV_Target {
+  int2 p = int2(at.xy), last = int2(target.xy) - 1;
+  int n = int(a.y);
+  float3 c = tex0.Load(int3(p, 0)).rgb;
+  float3 around = tex0.Load(int3(max(p.x - n, 0), p.y, 0)).rgb + tex0.Load(int3(min(p.x + n, last.x), p.y, 0)).rgb +
+                  tex0.Load(int3(p.x, max(p.y - n, 0), 0)).rgb + tex0.Load(int3(p.x, min(p.y + n, last.y), 0)).rgb;
+  return float4(saturate(c + (c * 4 - around) * a.x), 1);
+}
+
+// One soft round light. a: centre, radius. b: colour
+float4 ps_light(float4 at : SV_Position) : SV_Target {
+  float2 d = at.xy - a.xy;
+  float f = saturate(1 - dot(d, d) / (a.z * a.z));
+  return float4(b.rgb * f * f * f, 0);
 }
 
 // a: strength, centre, radius

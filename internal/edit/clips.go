@@ -212,7 +212,18 @@ func clipTrim(s *state, p clipTrimParams) (any, error) {
 	oldStart, oldEnd := c.StartUS, c.EndUS()
 	switch p.Edge {
 	case "end":
-		if err := s.setEnd(t, c, p.ToUS); err != nil {
+		played := c.SourceOffsetUS(c.DurationUS)
+		if c.Reverse {
+			// Revealing more of a reversed clip takes source from before its in point.
+			to := s.snap(t, p.ToUS)
+			c.DurationUS = to - c.StartUS
+			if c.DurationUS <= 0 {
+				return nil, fail(CodeInvalid, "clip %q would have no duration", c.ID)
+			}
+			if c.SourceStartUS += played - c.SourceOffsetUS(c.DurationUS); c.SourceStartUS < 0 {
+				return nil, fail(CodeInvalid, "clip %q has no more source media", c.ID)
+			}
+		} else if err := s.setEnd(t, c, p.ToUS); err != nil {
 			return nil, err
 		}
 	case "start":
@@ -220,9 +231,11 @@ func clipTrim(s *state, p clipTrimParams) (any, error) {
 		if to < 0 || to >= oldEnd {
 			return nil, fail(CodeInvalid, "the start of clip %q must be between 0 and %d", c.ID, oldEnd-1)
 		}
-		if to >= oldStart {
+		switch {
+		case c.Reverse: // the start of a reversed clip is the end of its source
+		case to >= oldStart:
 			c.SourceStartUS += c.SourceOffsetUS(to - oldStart)
-		} else {
+		default:
 			c.SourceStartUS -= c.SourceOffsetUS(oldStart - to)
 		}
 		if a := s.Asset(c.AssetID); a == nil {
@@ -263,18 +276,14 @@ func clipSplit(s *state, p clipSplitParams) (any, error) {
 	if at <= c.StartUS || at >= c.EndUS() {
 		return nil, fail(CodeInvalid, "position %d is not inside clip %q (%d to %d)", at, c.ID, c.StartUS, c.EndUS())
 	}
-	right := *c
+	left, right := c.CutAt(at - c.StartUS)
 	right.ID = newID(p.NewID, "clip")
 	if right.ID == c.ID {
 		return nil, fail(CodeConflict, "duplicate clip ID %q", c.ID)
 	}
-	right.StartUS, right.DurationUS = at, c.EndUS()-at
-	if c.AssetID != "" {
-		right.SourceStartUS += c.SourceOffsetUS(at - c.StartUS)
-	}
 	right.Keys = shiftKeys(c.Keys, c.StartUS-at)
 	right.Transition = nil
-	c.DurationUS = at - c.StartUS
+	*c = left
 	t.Clips = append(t.Clips, right)
 	return settle(t, right.ID)
 }
@@ -292,12 +301,9 @@ func clipSpeed(s *state, p clipSpeedParams) (any, error) {
 	if !p.Speed.ValidSpeed() {
 		return nil, fail(CodeInvalid, "speed must be between 1/100 and 100")
 	}
-	t, c, err := s.editableClip(p.ClipID)
+	t, c, err := s.timedClip(p.ClipID)
 	if err != nil {
 		return nil, err
-	}
-	if a := s.Asset(c.AssetID); a == nil || a.Kind == project.KindImage {
-		return nil, fail(CodeInvalid, "clip %q is not video or audio, so it has no speed", c.ID)
 	}
 	oldEnd := c.EndUS()
 	source := c.SourceOffsetUS(c.DurationUS)

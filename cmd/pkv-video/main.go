@@ -125,6 +125,7 @@ func (a *app) command() *cobra.Command {
 		"text":       group("text", "Add titles"),
 		"effect":     group("effect", "List and change effects", a.choices("effects", project.Effects)),
 		"transition": group("transition", "List and change transitions", a.choices("transitions", project.Transitions)),
+		"captions":   group("captions", "Import and export subtitles", a.captionsImport(), a.captionsExport()),
 		"keyframe":   group("keyframe", "Animate clip properties", a.properties()),
 		"script":     group("script", "Run editing scripts", a.script("validate", true), a.script("execute", false), a.scriptOperations()),
 		"export":     group("export", "Check exported files", a.exportVerify()),

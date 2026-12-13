@@ -1,6 +1,8 @@
 #include "model.h"
 #include "json.h"
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <stdexcept>
 
 namespace pkv {
@@ -14,7 +16,10 @@ constexpr PropInfo prop_info[PropCount] = {
     {"x", 0}, {"y", 0}, {"scale", 100}, {"rotation", 0}, {"opacity", 100}, {"anchorX", 50}, {"anchorY", 50},
     {"cropL", 0}, {"cropT", 0}, {"cropR", 0}, {"cropB", 0}, {"exposure", 0}, {"brightness", 0}, {"contrast", 0},
     {"saturation", 0}, {"temperature", 0}, {"highlights", 0}, {"shadows", 0}, {"volume", 100}, {"fadeInUs", 0},
-    {"fadeOutUs", 0}, {"maskSize", 70}, {"maskFeather", 20}};
+    {"fadeOutUs", 0}, {"maskSize", 70}, {"maskFeather", 20}, {"tint", 0}, {"whites", 0}, {"blacks", 0}, {"hue", 0},
+    {"fxBlur", 100}, {"fxVignette", 100}, {"fxGlow", 100}, {"fxLeak", 100}, {"fxFlicker", 100}, {"fxGrain", 100},
+    {"fxLetterbox", 100}, {"fxMono", 100}, {"fxSepia", 100}, {"fxShake", 100}, {"fxPixelate", 100},
+    {"fxHandheld", 100}, {"fxRgb", 100}, {"fxSharpen", 100}, {"fxFlare", 100}};
 
 Rational ratio(const Json &j, Rational fallback) {
   if (j.type != Json::Object) return fallback;
@@ -29,6 +34,24 @@ void reject_unknown(const Json &object) {
       throw std::runtime_error("the engine does not support property " + name);
 }
 
+Key parse_key(const Json &j) {
+  Key k{j["atUs"].integer(), j["value"].num(), j["ease"].str()};
+  if (k.ease.starts_with("cubic-bezier(") && std::sscanf(k.ease.c_str(), "cubic-bezier(%lf ,%lf ,%lf ,%lf )", &k.bezier[0], &k.bezier[1], &k.bezier[2], &k.bezier[3]) != 4)
+    throw std::runtime_error("invalid easing " + k.ease);
+  return k;
+}
+
+/// The eased progress of a CSS-style curve.
+double bezier(const double (&v)[4], double t) {
+  auto at = [](double p1, double p2, double s) { return s * (3 * (1 - s) * ((1 - s) * p1 + s * p2) + s * s); };
+  double lo = 0, hi = 1; // x rises with s, so halving always finds it
+  for (int i = 0; i < 40; i++) {
+    const double mid = (lo + hi) / 2;
+    (at(v[0], v[2], mid) < t ? lo : hi) = mid;
+  }
+  return at(v[1], v[3], lo);
+}
+
 Clip parse_clip(const Json &j, const std::vector<Asset> &assets) {
   Clip c;
   c.id = j["id"].str();
@@ -36,6 +59,13 @@ Clip parse_clip(const Json &j, const std::vector<Asset> &assets) {
   c.source_start = j["sourceStartUs"].integer();
   c.duration = j["durationUs"].integer();
   c.speed = ratio(j["speed"], {1, 1});
+  c.reverse = j["reverse"].flag();
+  c.freeze = j["freeze"].flag();
+  for (auto &p : j["ramp"].array) {
+    c.ramp.push_back({p["at"].num(), p["speed"].num()});
+    const auto n = c.ramp.size();
+    if (!(c.ramp.back().speed > 0) || (n > 1 && !(c.ramp[n - 1].at > c.ramp[n - 2].at))) throw std::runtime_error("clip " + c.id + " has an invalid speed ramp");
+  }
   c.mask = j["mask"].str();
   if (c.duration <= 0) throw std::runtime_error("clip " + c.id + " has no duration");
   if (auto &id = j["assetId"].str(); !id.empty()) {
@@ -52,7 +82,7 @@ Clip parse_clip(const Json &j, const std::vector<Asset> &assets) {
   reject_unknown(j["keys"]);
   for (int p = 0; p < PropCount; p++) {
     c.props[p] = j["props"][prop_info[p].name].num(prop_info[p].fallback);
-    for (auto &k : j["keys"][prop_info[p].name].array) c.keys[p].push_back({k["atUs"].integer(), k["value"].num(), k["ease"].str()});
+    for (auto &k : j["keys"][prop_info[p].name].array) c.keys[p].push_back(parse_key(k));
   }
   if (auto &t = j["text"]; t.type == Json::Object)
     c.text = Text{t["content"].str(), t["color"].str(), t["align"].str(), t["animation"].str(), t["size"].num(9),
@@ -82,11 +112,38 @@ double Clip::at(Prop p, int64_t local) const {
   if (a->ease == "hold") t = 0;
   else if (a->ease == "in") t = t * t;
   else if (a->ease == "out") t = t * (2 - t);
+  else if (a->ease.starts_with("cubic")) t = bezier(a->bezier, t);
   else if (a->ease != "linear") t = t * t * (3 - 2 * t);
   return a->value + (b->value - a->value) * t;
 }
 
-int64_t Clip::source_time(int64_t local) const { return source_start + mul_div(local, speed.num, speed.den); }
+double Clip::ramp_speed(double u) const {
+  const RampPoint *last = &ramp.front();
+  for (auto &p : ramp) {
+    if (u <= p.at) return &p == last ? p.speed : last->speed + (p.speed - last->speed) * (u - last->at) / (p.at - last->at);
+    last = &p;
+  }
+  return last->speed;
+}
+
+int64_t Clip::source_time(int64_t local) const {
+  if (freeze) return source_start;
+  int64_t played = mul_div(local, speed.num, speed.den);
+  const int64_t total = mul_div(duration, speed.num, speed.den);
+  if (!ramp.empty()) {
+    // The distance covered from 0 to u at the relative speeds.
+    auto area = [&](double u) {
+      double sum = 0, at = 0, v = ramp.front().speed;
+      for (auto &p : ramp) {
+        if (u <= p.at) break;
+        sum += (p.at - at) * (v + p.speed) / 2, at = p.at, v = p.speed;
+      }
+      return sum + (u - at) * (v + ramp_speed(u)) / 2;
+    };
+    played = int64_t(std::floor(double(total) * area(double(local) / double(duration)) / area(1)));
+  }
+  return reverse ? std::max<int64_t>(source_start + total - 1 - played, 0) : source_start + played;
+}
 
 int64_t Job::frame_time(int64_t n) const { return start + mul_div(n, fps.den * 1'000'000, fps.num, true); }
 

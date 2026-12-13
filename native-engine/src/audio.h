@@ -18,10 +18,12 @@ public:
 
 private:
   class Source;
+  class Tape;
   void mix(int n);
 
   const Job &job_;
   std::map<const Clip *, std::unique_ptr<Source>> sources_;
+  std::map<const Clip *, std::unique_ptr<Tape>> tapes_;
   int64_t at_ = 0;             // next timeline sample to mix
   std::vector<float> mixed_;   // mixed but not yet limited
   std::vector<float> need_;    // gain each pair in mixed_ must not exceed

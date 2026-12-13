@@ -16,13 +16,22 @@ struct Rational {
 
 enum Prop {
   X, Y, Scale, Rotation, Opacity, AnchorX, AnchorY, CropL, CropT, CropR, CropB, Exposure, Brightness, Contrast, Saturation,
-  Temperature, Highlights, Shadows, Volume, FadeIn, FadeOut, MaskSize, MaskFeather, PropCount
+  Temperature, Highlights, Shadows, Volume, FadeIn, FadeOut, MaskSize, MaskFeather, Tint, Whites, Blacks, Hue,
+  // One strength per adjustable effect, in percent of its normal look.
+  FxBlur, FxVignette, FxGlow, FxLeak, FxFlicker, FxGrain, FxLetterbox, FxMono, FxSepia, FxShake, FxPixelate,
+  FxHandheld, FxRgb, FxSharpen, FxFlare, PropCount
 };
 
 struct Key {
   int64_t at;
   double value;
   std::string ease;
+  double bezier[4] = {}; // control points of a cubic-bezier ease
+};
+
+/// A relative speed at a place from 0 to 1 in a clip.
+struct RampPoint {
+  double at, speed;
 };
 
 struct Asset {
@@ -41,7 +50,9 @@ struct Clip {
   std::string id, mask, transition;
   const Asset *asset = nullptr;
   int64_t start = 0, source_start = 0, duration = 0, transition_us = 0;
-  Rational speed;
+  Rational speed; // the average, if there is a ramp
+  std::vector<RampPoint> ramp;
+  bool reverse = false, freeze = false;
   std::vector<std::string> effects;
   std::optional<Text> text;
   double props[PropCount];
@@ -52,6 +63,10 @@ struct Clip {
   /// The property at a time relative to the clip start.
   double at(Prop p, int64_t local) const;
   int64_t source_time(int64_t local) const;
+  /// The speed at a moment relative to the average.
+  double ramp_speed(double u) const;
+  /// How strongly an effect shows: 1 is its normal look, 0 means it is off or not applied.
+  double fx(std::string_view effect, Prop amount, int64_t local) const { return has(effect) ? at(amount, local) / 100 : 0; }
 };
 
 struct Track {

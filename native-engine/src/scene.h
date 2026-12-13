@@ -19,6 +19,8 @@ struct Layer {
   const Tone *tone; // null when the colours stay as they are
   double sigma;     // blur, in canvas pixels
   double glow;      // radius of the glow, or 0
+  double glow_strength = 0;
+  int cells = 0; // rows of the pixelate effect, or 0
 };
 
 /// Where a picture lands on a target.
@@ -41,9 +43,18 @@ protected:
   virtual void text(const Clip &c, const Affine &m, int64_t local, double sigma, double opacity) = 0;
   /// An adjustment layer: colour and blur applied to everything drawn so far.
   virtual void grade(const Tone *tone, double sigma, double opacity) = 0;
-  virtual void vignette() = 0;
+  virtual void vignette(double strength) = 0; // darkening in the corners, 0 to 1
   virtual void letterbox(int bar) = 0;
-  virtual void grain(unsigned x, unsigned y) = 0; // offset into the noise
+  virtual void grain(unsigned x, unsigned y, int weight) = 0; // offset into the noise, share of 256
+  /// Moves red to the left and blue to the right.
+  virtual void split(int shift) = 0;
+  /// Adds the difference from the four neighbours at a distance.
+  virtual void sharpen(double amount, int distance) = 0;
+  /// Screens soft round lights over the canvas.
+  struct Light {
+    double x, y, radius, r, g, b; // colour at the centre, 0 to 1
+  };
+  virtual void lights(const std::vector<Light> &lights) = 0;
   /// A warm radial light from the top edge, screened over the canvas.
   virtual void leak(double strength, double x) = 0;
   /// Blends the whole canvas towards black (0) or white (255).
@@ -63,7 +74,7 @@ protected:
 
 private:
   struct Draw {
-    double alpha = 1, dx = 0, zoom = 1, blur = 0;
+    double alpha = 1, dx = 0, zoom = 1, blur = 0, turn = 0; // turn in degrees
   };
   void layer(const Clip &c, int64_t local, Draw d);
   void overlays(const Clip &c, int64_t local);

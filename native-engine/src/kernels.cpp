@@ -146,20 +146,21 @@ PKV_AVX2 int cover_avx2(uint8_t *p, int n, int value, int a) {
   return i;
 }
 
-PKV_AVX2 inline __m256i grain16(__m256i d, __m256i s) {
+PKV_AVX2 inline __m256i grain16(__m256i d, __m256i s, __m256i weight) {
   const __m256i full = _mm256_set1_epi16(255);
   const __m256i dark = div255x(_mm256_slli_epi16(_mm256_mullo_epi16(d, s), 1));
   const __m256i light = _mm256_sub_epi16(full, div255x(_mm256_slli_epi16(_mm256_mullo_epi16(_mm256_sub_epi16(full, d), _mm256_sub_epi16(full, s)), 1)));
   const __m256i o = _mm256_blendv_epi8(dark, light, _mm256_cmpgt_epi16(d, _mm256_set1_epi16(127)));
-  const __m256i sum = _mm256_add_epi16(_mm256_mullo_epi16(d, _mm256_set1_epi16(184)), _mm256_mullo_epi16(o, _mm256_set1_epi16(72)));
+  const __m256i sum = _mm256_add_epi16(_mm256_mullo_epi16(d, _mm256_sub_epi16(_mm256_set1_epi16(256), weight)), _mm256_mullo_epi16(o, weight));
   return _mm256_srli_epi16(_mm256_add_epi16(sum, _mm256_set1_epi16(128)), 8);
 }
-PKV_AVX2 int grain_avx2(uint8_t *p, const uint8_t *g, int n) {
+PKV_AVX2 int grain_avx2(uint8_t *p, const uint8_t *g, int n, int weight) {
+  const __m256i w = _mm256_set1_epi16(short(weight));
   int i = 0;
   for (; i + 8 <= n; i += 8) {
     const __m256i d = load(p + i * 4);
     const __m256i s = _mm256_mullo_epi32(_mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(g + i))), _mm256_set1_epi32(0x010101));
-    store(p + i * 4, keep_alpha(_mm256_packus_epi16(grain16(low(d), low(s)), grain16(high(d), high(s))), d));
+    store(p + i * 4, keep_alpha(_mm256_packus_epi16(grain16(low(d), low(s), w), grain16(high(d), high(s), w)), d));
   }
   return i;
 }
@@ -329,11 +330,11 @@ void row_cover(uint8_t *p, int n, int value, int a) {
     for (int k = 0; k < 3; k++) p[i * 4 + k] = uint8_t(div255(p[i * 4 + k] * (255 - a) + value * a));
 }
 
-void row_grain(uint8_t *p, const uint8_t *g, int n) {
-  for (int i = PKV_FAST(grain_avx2(p, g, n)); i < n; i++)
+void row_grain(uint8_t *p, const uint8_t *g, int n, int weight) {
+  for (int i = PKV_FAST(grain_avx2(p, g, n, weight)); i < n; i++)
     for (int k = 0; k < 3; k++) {
       const int d = p[i * 4 + k], s = g[i], o = d < 128 ? div255(2 * d * s) : 255 - div255(2 * (255 - d) * (255 - s));
-      p[i * 4 + k] = uint8_t((d * 184 + o * 72 + 128) >> 8);
+      p[i * 4 + k] = uint8_t((d * (256 - weight) + o * weight + 128) >> 8);
     }
 }
 
