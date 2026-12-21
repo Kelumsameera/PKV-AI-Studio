@@ -1,5 +1,6 @@
 import tempfile,unittest,zipfile,wave,io,json
 import numpy as np
+import subprocess
 from pathlib import Path
 from training.prepare_slr52 import prepare,split_for
 class DatasetTests(unittest.TestCase):
@@ -11,12 +12,14 @@ class DatasetTests(unittest.TestCase):
         rows=[]
         with zipfile.ZipFile(root/'data.zip','w') as archive:
             for i,(split,spk) in enumerate(speakers.items()):
-                fid='utt'+str(i);rows.append(f'{fid}\t{spk}\t"ආයුබෝවන් {i}')
+                fid='utt'+str(i);rows.append(f'{fid}\t\t{spk}\t"ආයුබෝවන් {i}')
                 b=io.BytesIO()
                 with wave.open(b,'wb') as w:
                     w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000)
                     w.writeframes((np.sin(np.arange(16000)*(i+1)/30)*1000).astype('<i2').tobytes())
-                archive.writestr('nested/'+fid+'.wav',b.getvalue())
+                if i%2:
+                    flac=subprocess.check_output(['ffmpeg','-v','error','-i','pipe:0','-f','flac','pipe:1'],input=b.getvalue());archive.writestr('nested/'+fid+'.flac',flac)
+                else:archive.writestr('nested/'+fid+'.wav',b.getvalue())
         (root/'labels.tsv').write_text('\n'.join(rows),encoding='utf-8')
         result=prepare(root/'labels.tsv',root/'data.zip',root/'out',{'train':1,'validation':1,'test':1})
         self.assertEqual(result['counts'],{'train':1,'validation':1,'test':1})
