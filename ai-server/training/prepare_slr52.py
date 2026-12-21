@@ -18,7 +18,7 @@ def prepare(tsv,archive,out,limits=None):
     out=Path(out);out.mkdir(parents=True,exist_ok=True)
     with open(tsv,encoding='utf-8-sig') as f:
         records=[]
-        for row in csv.reader(f,delimiter='\t'):
+        for row in csv.reader(f,delimiter='\t',quoting=csv.QUOTE_NONE):
             if len(row)!=3: continue
             fileid,speaker,transcript=map(str.strip,row)
             text=normalize(transcript)
