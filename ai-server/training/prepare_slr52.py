@@ -5,6 +5,7 @@ import argparse, csv, hashlib, json, re, unicodedata, zipfile, io
 from pathlib import Path
 import numpy as np
 import wave
+import subprocess
 
 LICENSE='CC-BY-SA-4.0'
 def bucket(speaker):
@@ -15,12 +16,16 @@ def split_for(speaker):
 def normalize(text): return ' '.join(unicodedata.normalize('NFC',text).split())
 def prepare(tsv,archive,out,limits=None):
     limits=limits or {'train':400,'validation':32,'test':32}
+    import shutil
+    if not shutil.which('ffmpeg'):raise RuntimeError('FFmpeg required for SLR52 FLAC decoding')
     out=Path(out);out.mkdir(parents=True,exist_ok=True)
     with open(tsv,encoding='utf-8-sig') as f:
         records=[]
-        for row in csv.reader(f,delimiter='\t',quoting=csv.QUOTE_NONE):
+        for line in f:
+            row=re.split(r'\t+',line.rstrip('\r\n'),maxsplit=2)
             if len(row)!=3: continue
             fileid,speaker,transcript=map(str.strip,row)
+            if fileid.lower().endswith(('.wav','.flac')): fileid=Path(fileid).stem
             text=normalize(transcript)
             if not re.fullmatch(r'[A-Za-z0-9_-]+',fileid) or not speaker or not re.search(r'[\u0d80-\u0dff]',text):continue
             records.append((fileid,speaker,text))
@@ -30,10 +35,13 @@ def prepare(tsv,archive,out,limits=None):
     with zipfile.ZipFile(archive) as z:
         names={}
         for item in z.infolist():
-            if item.filename.lower().endswith('.wav'):
+            if item.filename.lower().endswith(('.wav','.flac')):
                 key=Path(item.filename).stem
-                if key in names:raise ValueError('duplicate WAV ID')
+                if key in names:raise ValueError('duplicate audio ID')
                 names[key]=item
+        matched=sum(r[0] in names for r in records)
+        print(f'SLR52: {len(records)} valid labels, {len(names)} audio files, {matched} matched IDs')
+        if not matched:raise ValueError('No label/audio ID matches; verify archive and label schema')
         for fileid,speaker,text in records:
             split=split_for(speaker)
             if counts[split]>=limits[split] or fileid not in names or text in seen_text:continue
@@ -41,11 +49,10 @@ def prepare(tsv,archive,out,limits=None):
             if item.file_size>8*1024*1024:continue
             raw=z.read(item)
             try:
-                with wave.open(io.BytesIO(raw),'rb') as wav:
-                    if wav.getsampwidth()!=2:continue
-                    sr=wav.getframerate();channels=wav.getnchannels()
-                    a=np.frombuffer(wav.readframes(wav.getnframes()),dtype='<i2').astype(np.float32).reshape(-1,channels)/32768
-            except (wave.Error,EOFError,ValueError):continue
+                decoded=subprocess.run(['ffmpeg','-nostdin','-v','error','-i','pipe:0','-map','0:a:0','-t','26','-ac','1','-ar','16000','-f','s16le','pipe:1'],input=raw,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=20).stdout
+                sr=16000
+                a=np.frombuffer(decoded,dtype='<i2').astype(np.float32)/32768
+            except (subprocess.SubprocessError,EOFError,ValueError):continue
             if a.ndim>1:a=a.mean(axis=1)
             if sr<=0 or not .5<=len(a)/sr<=25 or not np.isfinite(a).all() or np.max(np.abs(a))<1e-5:continue
             if sr!=16000:
