@@ -11,7 +11,7 @@ class DatasetTests(unittest.TestCase):
         rows=[]
         with zipfile.ZipFile(root/'data.zip','w') as archive:
             for i,(split,spk) in enumerate(speakers.items()):
-                fid='utt'+str(i);rows.append(f'{fid}\t{spk}\tආයුබෝවන් {i}')
+                fid='utt'+str(i);rows.append(f'{fid}\t{spk}\t"ආයුබෝවන් {i}')
                 b=io.BytesIO()
                 with wave.open(b,'wb') as w:
                     w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000)
