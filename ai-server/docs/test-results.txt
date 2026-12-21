@@ -1,0 +1,17 @@
+test_api_routes (test_core.Test.test_api_routes) ... /opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+ok
+test_asset (test_core.Test.test_asset) ... ok
+test_caption_srt (test_core.Test.test_caption_srt) ... ok
+test_existing_editor_provider_bridge (test_core.Test.test_existing_editor_provider_bridge) ... ok
+test_leakage (test_core.Test.test_leakage) ... ok
+test_plan (test_core.Test.test_plan) ... ok
+test_registry (test_core.Test.test_registry) ... ok
+test_scene (test_core.Test.test_scene) ... ok
+test_silence (test_core.Test.test_silence) ... ok
+test_training (test_core.Test.test_training) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.923s
+
+OK
